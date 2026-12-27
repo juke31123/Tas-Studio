@@ -9,14 +9,33 @@ using Newtonsoft.Json;
 namespace Igtap.Tas.Core.Search
 {
     [Flags] public enum SearchAbilities { None = 0, Jump = 1, AirJump = 2, Dash = 4, WallJump = 8 }
+    [Flags]
+    public enum SearchUpgrades
+    {
+        None = 0, OmniDash = 1, BlockSwap = 2, RefillOrbs = 4, Zippers = 8,
+        Selectable = OmniDash | BlockSwap | RefillOrbs | Zippers
+    }
+
+    public struct SearchUnlocks
+    {
+        public SearchAbilities Abilities;
+        public SearchUpgrades Upgrades;
+        public int MaxDashes, MaxAirJumps;
+        public bool Light, Teleporters;
+    }
+
     public sealed class SearchOptions
     {
         public int StartFrame, Horizon = 180, Seconds = 30, Workers = 2, Seed = 12345;
         public int BeamWidth = 128, ChunkFrames = 1;
         public SearchAbilities Abilities = SearchAbilities.Jump | SearchAbilities.AirJump | SearchAbilities.Dash | SearchAbilities.WallJump;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public SearchUpgrades DisabledUpgrades;
         public float GoalX, GoalY, GoalRadius = 24;
         public bool GoalSet;
         public bool ExperimentalWorkStealing;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool GpuAssist;
         public bool UseFrameTarget,SecondsPerCheckpoint,UseCheckpointLookahead;
         public int FrameAllowance=1000,CheckpointLookaheadFrames=60;
         [JsonIgnore] public int FrameLimit=>Horizon+(UseFrameTarget?FrameAllowance:0);
@@ -36,7 +55,9 @@ namespace Igtap.Tas.Core.Search
             if (Checkpoints.Length==0 && (!GoalSet || !Movie.Finite(GoalX) || !Movie.Finite(GoalY) || !Movie.Finite(GoalRadius) || GoalRadius < 1 || GoalRadius > 1000))
                 throw new ArgumentException("Set a finite goal with a radius between 1 and 1000.");
             if (((int)Abilities & ~15) != 0 || GlitchPolicy != "none") throw new NotSupportedException("Glitch search is not supported by the initial simulator.");
+            if ((DisabledUpgrades & ~SearchUpgrades.Selectable) != 0) throw new ArgumentException("Unknown search upgrade restriction.");
             if (Mode != "beam" && Mode != "chain" && Mode != "wave") throw new ArgumentException("Unknown search mode.");
+            if (GpuAssist && Mode != "beam") throw new ArgumentException("GPU Assist is available for Beam search.");
             if(CheckpointLookaheadFrames<1||CheckpointLookaheadFrames>20000)throw new ArgumentException("Lookahead must be 1-20000 frames.");
             if(UseCheckpointLookahead&&!SecondsPerCheckpoint)throw new ArgumentException("Checkpoint lookahead requires per-checkpoint time budgets.");
             if (Mode == "chain") InputChain.Parse(Chain, Abilities, FrameLimit);
@@ -77,6 +98,8 @@ namespace Igtap.Tas.Core.Search
         public float HalfWidth, HalfHeight, OffsetX, OffsetY;
         public int MaxDashes = 1, MaxAirJumps = 1;
         public bool WallJumpUnlocked, OmniDashUnlocked;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public SearchUnlocks? StartingUnlocks;
         public SearchBody[] Geometry = Array.Empty<SearchBody>();
         public string[] Coverage = Array.Empty<string>();
         public FrameInput[] SeedInputs = Array.Empty<FrameInput>();
@@ -113,6 +136,25 @@ namespace Igtap.Tas.Core.Search
     {
         public int AirJumps, Dashes, WallJumps;
         public bool Alive;
+        public bool VerticalDash;
+        public bool? BlueBlocksActive;
+
+        public string DisabledUse(AbilityResources previous, SearchOptions options)
+        {
+            if ((options.Abilities & SearchAbilities.AirJump) == 0 && AirJumps < previous.AirJumps)
+                return "The route used a disabled air jump.";
+            if ((options.Abilities & SearchAbilities.WallJump) == 0 && WallJumps >= 0 && WallJumps < previous.WallJumps)
+                return "Wall jump is disabled for this search.";
+            if ((options.Abilities & SearchAbilities.Dash) == 0 && Dashes < previous.Dashes)
+                return "Dash is disabled for this search.";
+            if ((options.DisabledUpgrades & SearchUpgrades.OmniDash) != 0 && VerticalDash &&
+                (!previous.VerticalDash || Dashes < previous.Dashes))
+                return "Omni dash is disabled for this search.";
+            if ((options.DisabledUpgrades & SearchUpgrades.BlockSwap) != 0 &&
+                BlueBlocksActive.HasValue && previous.BlueBlocksActive.HasValue && BlueBlocksActive != previous.BlueBlocksActive)
+                return "Block swap is disabled for this search.";
+            return null;
+        }
     }
     public sealed class SearchResult
     {
@@ -123,6 +165,10 @@ namespace Igtap.Tas.Core.Search
         public long ArchiveCells, Splices, PlateauDrifts, StateHits, StateReplays;
         public long ReplayFrames, Refinements, CacheBytes;
         public long StolenTasks, WorkerTasks;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public long GpuRollouts, GpuProposals;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public string GpuStatus;
         public string Scheduling = "affinity";
         public long Evaluated, SimulatedFrames, Pus, Unsupported, Reached;
         public long ChainCombinations;

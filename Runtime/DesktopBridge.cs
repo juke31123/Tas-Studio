@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using Igtap.Tas.Core;
+using Igtap.Tas.Core.Search;
 using Igtap.Tas.DesktopModel;
 using UnityEngine;
 using Igtap.Tas.UI;
@@ -224,6 +225,12 @@ namespace Igtap.Tas.Runtime
                     Search = new SearchView { Options = _session.Search.Options.Copy(), Result = _session.Search.Result.Copy(),
                         Geometry=_session.Search.MapGeometry,MapRevision=_session.Search.MapRevision,Player=_session.Search.MapPlayer,
                         CapturedMapKey=_session.Search.MapKey,
+                        GpuSupported = _session.Search.GpuSupported, GpuCompatibility = _session.Search.GpuCompatibility,
+                        CurrentUnlocks = _session.Active && _session.Frozen && _session.Adapter.IsAlive &&
+                            (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback || _session.Mode == SessionMode.Complete)
+                                ? _session.Adapter.SearchUnlocks() : (SearchUnlocks?)null,
+                        StartingUnlocks = _session.Search.Job?.StartingUnlocks,
+                        CapturedStartFrame = _session.Search.Job?.Options.StartFrame ?? -1,
                         Busy = _session.Search.Busy,
                         CanStart = _session.Search.CanStart, CanAccept = _session.Search.CanAccept, Preview = _session.SearchPreview },
                     InputSource = stats.InputSource

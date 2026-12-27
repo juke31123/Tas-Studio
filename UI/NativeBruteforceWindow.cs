@@ -27,6 +27,12 @@ namespace Igtap.Tas.UI
         private bool _initialised;
         private int _scroll;
         private NativeCheckpointMap _map;
+        private static readonly (int Id, SearchUpgrades Upgrade, string Label)[] UpgradeControls = {
+            (58, SearchUpgrades.OmniDash, "Omni dash"),
+            (59, SearchUpgrades.BlockSwap, "Block swap"),
+            (60, SearchUpgrades.RefillOrbs, "Refill orbs"),
+            (61, SearchUpgrades.Zippers, "Zippers")
+        };
         internal IntPtr Handle => _handle;
         internal IntPtr MapHandle=>_map?.Handle??IntPtr.Zero;
         public bool ProcessKey(ref N.Message message)=>_map?.ProcessKey(ref message)==true;
@@ -57,10 +63,12 @@ namespace Igtap.Tas.UI
             Add(9, "STATIC", "Workers (1-32)"); Add(10, "EDIT", "2");
             Add(13, "STATIC", "Input hold hint (frames)"); Add(14, "EDIT", "1");
             Add(15,"STATIC","Set the finish and intermediate checkpoints on the checkpoint map.");
-            Add(20, "STATIC", "Allowed abilities (never grants an upgrade)");
+            Add(20, "STATIC", "Allowed abilities");
             Add(21, "BUTTON", "Jump", true); Add(22, "BUTTON", "Extra air jump", true);
             Add(23, "BUTTON", "Dash", true); Add(24, "BUTTON", "Wall jump", true);
-            Add(25, "STATIC", "Glitch-specific search controls are not yet available. Search uses normal frame inputs and the selected abilities.");
+            foreach (var control in UpgradeControls) Add(control.Id, "BUTTON", control.Label, true);
+            Add(62, "STATIC", "");
+            Add(25, "STATIC", "Set starting unlocks in Create New Tas. Checked abilities can also be earned along the route.");
             Add(26, "BUTTON", "Start search"); Add(27, "BUTTON", "Cancel / discard preview");
             Add(28, "BUTTON", "Verify candidate in game"); Add(29, "BUTTON", "Accept result as draft");
             Add(30, "STATIC", ""); Add(31, "STATIC", "");
@@ -73,6 +81,9 @@ namespace Igtap.Tas.UI
             Add(50,"BUTTON","Frame target",true);Add(51,"STATIC","Extra frames allowed");Add(52,"EDIT","1000");
             Add(53,"BUTTON","Per checkpoint",true);Add(54,"BUTTON","Lookahead frames",true);Add(55,"EDIT","60");
             Add(56,"STATIC","Frame allowance applies to the whole section. Lookahead previews are used for scoring and are not added to the TAS.");
+            Add(57, "BUTTON", "GPU Assist (Beam)", true);
+            N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[57], false);
             N.SendMessage(_controls[33], 0xC5, new IntPtr(4000), IntPtr.Zero);
             Add(45, "STATIC", "Experimental static-platform simulation. Native verification required. Accept replaces inputs from Start frame onward; Save edits commits.");
             Fonts(); Layout(); _initialised = false; Refresh();
@@ -93,7 +104,7 @@ namespace Igtap.Tas.UI
         private void Layout()
         {
             if (_controls.Count == 0 || _handle == IntPtr.Zero) return;
-            N.GetClientRect(_handle, out var rect); int w = (int)(rect.Right / _scale), viewport = (int)(rect.Bottom / _scale), h = Math.Max(1020, viewport), half = (w - 48) / 2;
+            N.GetClientRect(_handle, out var rect); int w = (int)(rect.Right / _scale), viewport = (int)(rect.Bottom / _scale), h = Math.Max(1100, viewport), half = (w - 48) / 2;
             _scroll = Math.Max(0, Math.Min(_scroll, h - viewport));
             var scroll = new N.Scroll { Size = (uint)Marshal.SizeOf<N.Scroll>(), Mask = 7, Min = 0, Max = h - 1, Page = (uint)Math.Max(1, viewport), Position = _scroll };
             N.SetScrollInfo(_handle, 1, ref scroll, true);
@@ -107,12 +118,18 @@ namespace Igtap.Tas.UI
             Move(13,20,182,170,24);Move(14,200,178,100,28);Move(54,half+30,178,180,28);Move(55,w-120,178,100,28);
             Move(15,20,218,w-40,30);
             Move(56,20,256,w-40,34);Move(20,20,296,w-40,24);
-            for(int i=0;i<4;i++)Move(21+i,20+i*(w-40)/4,326,(w-40)/4,26);
-            Move(32,20,362,w-40,150);Move(33,20,398,w-40,28);
-            Move(34,20,436,w-40,26);Move(25,20,470,w-40,32);
-            Move(26,20,512,half,32);Move(27,half+40,512,half,32);
-            Move(28,20,554,half,32);Move(29,half+40,554,half,32);
-            Move(30,20,600,w-40,h-710);
+            for (int i = 0; i < UpgradeControls.Length; i++)
+            {
+                int x = 20 + i * (w - 40) / 4;
+                Move(21 + i, x, 326, (w - 40) / 4, 26);
+                Move(UpgradeControls[i].Id, x, 354, (w - 40) / 4, 26);
+            }
+            Move(62,20,385,w-40,54);Move(25,20,436,w-40,34);
+            Move(32,20,470,w-40,150);Move(33,20,505,w-40,28);
+            Move(34,20,542,half,26);Move(57,half+40,542,half,26);
+            Move(26,20,579,half,32);Move(27,half+40,579,half,32);
+            Move(28,20,621,half,32);Move(29,half+40,621,half,32);
+            Move(30,20,665,w-40,h-775);
             Move(45, 20, h - 106, w - 40, 42); Move(31, 20, h - 58, w - 40, 48);
         }
         private IntPtr Procedure(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp)
@@ -168,8 +185,12 @@ namespace Igtap.Tas.UI
             int mode=N.SendMessage(_controls[32],0x147,IntPtr.Zero,IntPtr.Zero).ToInt32();
             current.Mode = mode==2 ? "wave" : mode==1 ? "chain" : "beam"; current.Chain = Text(33);
             current.ExperimentalWorkStealing=Checked(34);
+            current.GpuAssist = current.Mode == "beam" && _channel.Latest.Search.GpuSupported && Checked(57);
             current.Abilities = (Checked(21) ? SearchAbilities.Jump : 0) | (Checked(22) ? SearchAbilities.AirJump : 0) |
                 (Checked(23) ? SearchAbilities.Dash : 0) | (Checked(24) ? SearchAbilities.WallJump : 0);
+            current.DisabledUpgrades = SearchUpgrades.None;
+            foreach (var control in UpgradeControls)
+                if (!Checked(control.Id)) current.DisabledUpgrades |= control.Upgrade;
             current.Validate(_channel.Latest.Frames); return current;
         }
         private void Click(int id)
@@ -206,13 +227,17 @@ namespace Igtap.Tas.UI
                     N.SetWindowText(_controls[value.Item1], value.Item2.ToString(CultureInfo.InvariantCulture));
                 _initialised = true;
                 for (int i = 0; i < 4; i++) N.SendMessage(_controls[21 + i], 0xF1, new IntPtr(((int)options.Abilities & (1 << i)) != 0 ? 1 : 0), IntPtr.Zero);
+                foreach (var control in UpgradeControls)
+                    N.SendMessage(_controls[control.Id], 0xF1, new IntPtr((options.DisabledUpgrades & control.Upgrade) == 0 ? 1 : 0), IntPtr.Zero);
                 // UI order is Jump, Air jump, Dash, Wall jump: it matches the flag bits.
                 N.SendMessage(_controls[32], 0x14E, new IntPtr(options.Mode == "wave" ? 2 : options.Mode == "chain" ? 1 : 0), IntPtr.Zero);
                 N.SetWindowText(_controls[33], options.Chain);
                 N.SendMessage(_controls[34],0xF1,new IntPtr(options.ExperimentalWorkStealing?1:0),IntPtr.Zero);
+                N.SendMessage(_controls[57],0xF1,new IntPtr(options.GpuAssist && search.GpuSupported ? 1 : 0),IntPtr.Zero);
                 foreach(var setting in new[]{(50,options.UseFrameTarget),(53,options.SecondsPerCheckpoint),(54,options.UseCheckpointLookahead)})N.SendMessage(_controls[setting.Item1],0xF1,new IntPtr(setting.Item2?1:0),IntPtr.Zero);
                 N.SetWindowText(_controls[52],options.FrameAllowance.ToString(CultureInfo.InvariantCulture));N.SetWindowText(_controls[55],options.CheckpointLookaheadFrames.ToString(CultureInfo.InvariantCulture));
             }
+            Text(62, UnlockText(snapshot));
             Text(15,options.Checkpoints.Length==0?"Place a finish point on the checkpoint map to begin.":options.Checkpoints.Length+" checkpoints. Last point is the finish. Edit the route on the checkpoint map.");
             Text(5,Checked(50)?"Target frames":"Maximum frames");Text(7,Checked(53)?"Seconds / point":"Search seconds");
             Text(30, "Status: " + result.Status + "\r\n" +
@@ -228,7 +253,10 @@ namespace Igtap.Tas.UI
                 (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Plateau changes " + result.PlateauDrifts + " | Cached states " + result.StateHits + " / replays " + result.StateReplays :
                  result.Algorithm=="beam" ? "\r\nArchive cells " + result.ArchiveCells + " | Refinements " + result.Refinements + " | Splices " + result.Splices +
                     "\r\nSnapshot hits " + result.StateHits + " | Restored frames " + result.ReplayFrames + " | Cache " + (result.CacheBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB" +
-                    "\r\nScheduling: " + result.Scheduling + " | Tasks " + result.WorkerTasks + " | Stolen " + result.StolenTasks : "") + "\r\n" + result.Message);
+                    "\r\nScheduling: " + result.Scheduling + " | Tasks " + result.WorkerTasks + " | Stolen " + result.StolenTasks : "") +
+                (string.IsNullOrEmpty(result.GpuStatus) ? "\r\nGPU Assist | " + search.GpuCompatibility :
+                    "\r\nGPU Assist | " + result.GpuStatus + " | Screened " + result.GpuRollouts + " | CPU checks " + result.GpuProposals) +
+                "\r\n" + result.Message);
             Text(31, _localError.Length > 0 ? _localError : snapshot.Error);
             Text(45, (result.Simulator==Igtap.Tas.Core.Search.EngineSearchSpec.Backend ? "Game-code simulator. " : "Experimental static-platform simulator. ") +
                 "Native verification required. Accept stages replacement inputs from Start frame; Save edits commits them.");
@@ -237,8 +265,32 @@ namespace Igtap.Tas.UI
             foreach (int id in new[] { 3, 4, 6, 8, 10, 14, 21, 22, 23, 24, 32, 33, 34,50,53 })
                 N.EnableWindow(_controls[id], !search.Busy && !search.Preview);
             bool editable=!search.Busy&&!search.Preview;
+            foreach (var control in UpgradeControls) N.EnableWindow(_controls[control.Id], editable);
+            bool beam = N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32() == 0;
+            if (!search.GpuSupported && Checked(57))
+                N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[57], editable && beam && search.GpuSupported);
             N.EnableWindow(_controls[52],editable&&Checked(50));N.EnableWindow(_controls[54],editable&&Checked(53));N.EnableWindow(_controls[55],editable&&Checked(53)&&Checked(54));
         }
+        private string UnlockText(Snapshot snapshot)
+        {
+            if (!SearchFiles.TryInt(Text(3), 0, snapshot.Frames, out int frame)) return "";
+            var search = snapshot.Search;
+            bool atCursor = frame == snapshot.Cursor && search.CurrentUnlocks.HasValue;
+            var unlocks = atCursor ? search.CurrentUnlocks : frame == search.CapturedStartFrame ? search.StartingUnlocks : null;
+            if (!unlocks.HasValue) return "Start-frame unlocks are read when search starts.";
+            var state = unlocks.Value;
+            var labels = new List<string> { "Jump" };
+            if ((state.Abilities & SearchAbilities.AirJump) != 0) labels.Add("Air jumps ×" + state.MaxAirJumps);
+            if ((state.Abilities & SearchAbilities.Dash) != 0) labels.Add("Dashes ×" + state.MaxDashes);
+            if ((state.Abilities & SearchAbilities.WallJump) != 0) labels.Add("Wall jump");
+            foreach (var control in UpgradeControls)
+                if ((state.Upgrades & control.Upgrade) != 0) labels.Add(control.Label);
+            if (state.Light) labels.Add("Player light");
+            if (state.Teleporters) labels.Add("Teleporters (playback only)");
+            return (atCursor ? "Unlocked at frame " : "Unlocked at last search start, frame ") + frame + " · " + string.Join(", ", labels);
+        }
+
         public void Dispose()
         {
             _map?.Dispose();_map=null;

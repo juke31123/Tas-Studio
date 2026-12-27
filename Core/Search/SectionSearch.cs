@@ -39,14 +39,18 @@ namespace Igtap.Tas.Core.Search
             internal FrameInput[] Inputs;
             internal Node Resume;
             internal bool Splice;
+            internal int FirstFrame;
         }
         public SearchResult Run(SearchJob job, Func<bool> cancel, Action<SearchResult> progress,
-            Func<SearchJob, ISearchSimulation> factory = null)
+            Func<SearchJob, ISearchSimulation> factory = null) => Run(job, cancel, progress, factory, null);
+
+        internal SearchResult Run(SearchJob job, Func<bool> cancel, Action<SearchResult> progress,
+            Func<SearchJob, ISearchSimulation> factory, IBeamGpuScreen gpu)
         {
             job.Validate();
             if (job.Options.Mode == "wave") throw new NotSupportedException("Use Wave search for this search mode.");
             if (factory == null && job.Simulator != SearchJob.Backend) throw new NotSupportedException("A game-code search requires its prepared engine host.");
-            return new Runner(job, cancel, progress, factory ?? (j => new StaticPlatformSimulation(j))).Run();
+            return new Runner(job, cancel, progress, factory ?? (j => new StaticPlatformSimulation(j)), job.Options.GpuAssist ? gpu : null).Run();
         }
         private sealed class Runner
         {
@@ -55,6 +59,7 @@ namespace Igtap.Tas.Core.Search
             private readonly Func<bool> _cancel;
             private readonly Action<SearchResult> _progress;
             private readonly Func<SearchJob, ISearchSimulation> _factory;
+            private readonly IBeamGpuScreen _gpu;
             private readonly Stopwatch _clock = Stopwatch.StartNew();
             private readonly FrameInput[] _actions;
             private readonly Random _random;
@@ -69,9 +74,11 @@ namespace Igtap.Tas.Core.Search
             private long _nextId, _frames, _pus;
             private double _lastPublish = -1;
             private int _round, _mutationSerial, _refinementStalls;
-            internal Runner(SearchJob job, Func<bool> cancel, Action<SearchResult> progress, Func<SearchJob, ISearchSimulation> factory)
+            internal Runner(SearchJob job, Func<bool> cancel, Action<SearchResult> progress, Func<SearchJob, ISearchSimulation> factory,
+                IBeamGpuScreen gpu)
             {
                 _job = job; _options = job.Options; _cancel = cancel; _progress = progress; _factory = factory;
+                _gpu = gpu;
                 _route=new CheckpointRoute(_options);
                 _actions = Actions(_options.Abilities).ToArray(); _random = new Random(_options.Seed);
                 _result = new SearchResult { JobId = job.Id, MovieHash = job.MovieHash, Simulator = job.Simulator, Algorithm = "beam",
@@ -122,7 +129,9 @@ namespace Igtap.Tas.Core.Search
                             { Explore(); _refinementStalls = 0; }
                             _round++; Publish(false); continue;
                         }
-                        Expand(parents); _round++;
+                        Expand(parents);
+                        if (_gpu != null && _round % 3 == 0 && !Stop()) ExploreGpu(parents);
+                        _round++;
                         if (_best != null && !Stop() && (_round % 2 == 0 || _archive.Pending == 0)) Refine();
                         Publish(false);
                     }
@@ -157,6 +166,7 @@ namespace Igtap.Tas.Core.Search
                 _result.Seconds = _clock.Elapsed.TotalSeconds; _result.Finished = done;
                 _result.ArchiveCells = _archive?.Cells ?? 0; _result.BlockedExamples = _reasons.ToArray();
                 _result.CheckpointCount=_route.Count;
+                if (_options.GpuAssist) _result.GpuStatus = _gpu?.Status ?? "CPU fallback. GPU screening is unavailable.";
                 if (!done && _best != null)
                 { _result.Status = "Improving Beam route"; _result.Message = "Reducing route frames and exploring alternatives for the remaining search budget. Native verification required."; }
                 if (_best != null) { _result.BestFrames = _best.Inputs.Length; _result.Inputs = _best.Inputs; _result.Path = _best.Path;_result.BestScore=_best.End.GoalScore;_result.LookaheadDistance=_best.End.GoalDistance; }
@@ -247,13 +257,14 @@ namespace Igtap.Tas.Core.Search
                 var batch = new Batch(); var sim = worker.Sim; var parent = candidate.Resume ?? _root;
                 sim.Restore(parent.State);
                 var rows = new List<FrameInput>(16); var positions = new List<MotionVector>(16);
-                for (int frame = parent.Depth; frame < Math.Min(candidate.Inputs.Length, _options.FrameLimit) && !Stop(); frame++)
+                int end = Math.Min(candidate.FirstFrame + candidate.Inputs.Length, _options.FrameLimit);
+                for (int frame = parent.Depth; frame < end && !Stop(); frame++)
                 {
-                    var input = candidate.Inputs[frame]; long before = sim.State.Pus; batch.Frames++;
+                    var input = candidate.Inputs[frame - candidate.FirstFrame]; long before = sim.State.Pus; batch.Frames++;
                     if (!sim.Step(input, _options.Abilities, out var reason)) { Blocked(batch, reason); break; }
                     batch.Pus += sim.State.Pus - before; rows.Add(input); positions.Add(sim.State.Player.Position);
                     bool goal = AtGoal(sim.State);
-                    if (goal || rows.Count == 16 || frame + 1 == candidate.Inputs.Length)
+                    if (goal || rows.Count == 16 || frame + 1 == end)
                     {
                         parent = new Node { Parent = parent, Rows = rows.ToArray(), Positions = positions.ToArray(), Duration = rows.Count,
                             Depth = frame + 1, Owner = worker.Index, State = sim.State.Copy() };
@@ -321,6 +332,36 @@ namespace Igtap.Tas.Core.Search
                     if (!Stop()) output[index] = Evaluate(worker, candidates[index], false);
                 });
                 foreach (var batch in output) { if (batch != null) _result.WorkerTasks++; Consume(batch); }
+                if (_gpu != null && _round % 3 == 0 && !Stop())
+                    ExploreGpu(candidates.Select(candidate => candidate.Resume).Distinct());
+            }
+            private void ExploreGpu(IEnumerable<Node> parents)
+            {
+                int limit = _job.Objective?.HasLookahead == true ? _options.FrameLimit : _best?.Inputs.Length ?? _options.FrameLimit;
+                int horizon = Math.Min(96, (int)Math.Ceiling(_job.Fps * .35));
+                var sources = parents.Where(parent => parent.Depth < limit && !AtGoal(parent.State)).Take(4).ToArray();
+                if (sources.Length == 0) return;
+                var anchors = sources.Select(parent => new BeamGpuAnchor(parent.State, _route.Next(parent.State.Checkpoint),
+                    Math.Min(horizon, limit - parent.Depth))).ToArray();
+                var proposals = _gpu.Screen(_job, anchors, unchecked(_options.Seed + _round * 7919), out int rollouts);
+                _result.GpuRollouts += rollouts;
+                if (proposals.Count == 0 || Stop()) return;
+                var groups = Partition(proposals.Select(proposal => sources[proposal.Anchor]).ToList());
+                var output = new Batch[proposals.Count];
+                _result.StolenTasks += _workers.RunTasks(groups, _options.ExperimentalWorkStealing, (worker, index) =>
+                {
+                    if (Stop()) return;
+                    var proposal = proposals[index];
+                    var parent = sources[proposal.Anchor];
+                    output[index] = Evaluate(worker, new Candidate { Inputs = proposal.Inputs, Resume = parent, FirstFrame = parent.Depth }, true);
+                });
+                foreach (var batch in output)
+                {
+                    if (batch == null) continue;
+                    _result.GpuProposals++;
+                    _result.WorkerTasks++;
+                    Consume(batch);
+                }
             }
             private void PriceGoal(ISearchSimulation simulation,Node node,Batch batch)
             {

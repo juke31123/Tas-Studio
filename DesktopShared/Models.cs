@@ -61,6 +61,10 @@ namespace Igtap.Tas.DesktopModel
         public SearchOptions Options = new SearchOptions();
         public SearchResult Result = new SearchResult();
         public bool Busy, CanStart, CanAccept, Preview;
+        public bool GpuSupported;
+        public string GpuCompatibility = "";
+        public SearchUnlocks? CurrentUnlocks, StartingUnlocks;
+        public int CapturedStartFrame;
         public SearchBody[] Geometry=Array.Empty<SearchBody>();
         public MotionVector Player;
         public int MapRevision;

@@ -39,6 +39,7 @@ namespace IGTAP.EngineSim
         internal bool Interpolate;
         internal int Checkpoint;
         internal MoverFrameState[] Movers;
+        internal RechargeContactState[] RechargeContacts;
         internal double VmanTime,VmanScore;
     }
     public sealed partial class Simulation
@@ -262,6 +263,7 @@ namespace IGTAP.EngineSim
             _studioScheduler.Resume(StudioScheduler.Wait.Frame);
             StepStudioAnimation(nativeDelta);
             FloatingOriginFrame();
+            KeepRechargeObjectsHidden();
             _studioScheduler.Resume(StudioScheduler.Wait.End);
             _studioScale = Time.timeScale;
             Shop.StudioSyncCurrencies();
@@ -282,6 +284,7 @@ namespace IGTAP.EngineSim
             Scale = _studioScale, EndPacing = _studioContinuous, Frame = _studioFrame, Pus = _studioPus, NativeClock = _studioNativeClock,
             Animation = _studioAnimation?.State ?? default, AnimationSpeed = Player.animator?.speed ?? 1,
             Interpolate = _studioInterpolate, Movers = CaptureStudioMovers(),Checkpoint=_studioCheckpoint,
+            RechargeContacts = CaptureRechargeContacts(),
             VmanTime=VmanScript.vmanTimeLeft,VmanScore=VmanScript.vmanScore,
             CoursePaths = _coursePathLists.Select(paths => paths.Select(path => path.Cast<object>().ToArray()).ToArray()).ToArray() };
         public void RestoreStudioState(StudioSnapshot state)
@@ -304,6 +307,7 @@ namespace IGTAP.EngineSim
             _studioCheckpoint=state.Checkpoint;
             VmanScript.vmanTimeLeft=state.VmanTime;VmanScript.vmanScore=state.VmanScore;
             RestoreStudioMovers(state.Movers);
+            RestoreRechargeContacts(state.RechargeContacts);
             _studioAnimation?.Restore(state.Animation);
             if (Player.animator != null) Player.animator.speed = state.AnimationSpeed;
             StudioFrameControls.Now = (float)_studioNativeClock.Time; Time.timeScale = _studioScale;

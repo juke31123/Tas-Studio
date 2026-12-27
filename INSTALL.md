@@ -1,4 +1,13 @@
-# Tas Studio 0.20.0
+# Tas Studio 0.20.4
+
+The Bruteforce window shows which abilities are unlocked at the selected start
+frame. Use **Allowed abilities** to control Omni dash, Block swap, Refill orbs,
+and Zippers. Beam search offers optional GPU Assist on compatible OpenCL
+hardware. See [Bruteforce controls](docs/BRUTEFORCE.md).
+
+Use **Continue editing** from the mod settings after loading a TAS. Once the
+verified replay reaches the end, Studio opens in paused recording mode. Press
+F6 or your configured pause key to resume recording.
 
 Replay verifies inputs, timing, player probes and world checkpoints across
 game, Unity, Recharge and mod updates. Different game or mod fingerprints

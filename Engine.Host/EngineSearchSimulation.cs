@@ -9,6 +9,8 @@ using IGTAP.EngineSim;
 using Igtap.Tas.Core;
 using Igtap.Tas.Core.Search;
 using Igtap.Tas.Core.Simulation;
+using Igtap.Tas.Runtime;
+using UnityEngine;
 
 internal sealed class EngineSearchSimulation : IBranchSearchSimulation
 {
@@ -53,6 +55,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation
     private AbilityResources _resources;
     private bool _observing;
     private string _policyFailure;
+    private int _beforeOrbDashes, _beforeOrbJumps;
     public SearchState State { get; private set; }
     internal Simulation Native => _simulation;
     internal PlayerActionAvailability PreviewActions()
@@ -101,21 +104,42 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation
         AdditionalVelocityResiduals=validator.AdditionalVelocityResiduals;
         using(var world=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"world.json")))) _simulation.ConfigureStudioSearchGuards(world.RootElement,prefix.CaptureSprings,prefix.CaptureUpgrades);
         _simulation.StudioAfterMovement=ObserveResources;
+        if ((_job.Options.DisabledUpgrades & (SearchUpgrades.Zippers | SearchUpgrades.RefillOrbs)) != 0)
+            _simulation.Physics.StudioMessage = ObserveUpgradeContact;
         _root=_simulation.CaptureStudioState();
         _rootPrevious=prefix.Inputs.Count==0 ? prefix.Previous : prefix.Inputs.Last();
         _rootBranch=new Branch {Owner=this,Snapshot=_root};
         _resources=Resources(); ReadState(_rootPrevious);
     }
-    private AbilityResources Resources() => new AbilityResources {AirJumps=_simulation.Player.airJumpsLeft, Dashes=_simulation.Player.airDashesLeft,
-        WallJumps=_simulation.Player.wallJumpsLeft, Alive=!(bool)_dead.GetValue(_simulation.Player)};
+    private AbilityResources Resources() => SearchAbilityState.Resources(_simulation.Player,
+        !(bool)_dead.GetValue(_simulation.Player), _job.Options.DisabledUpgrades);
     private void ObserveResources()
     {
         if(!_observing) return;
-        var now=Resources(); var allowed=_job.Options.Abilities;
-        if((allowed&SearchAbilities.AirJump)==0 && now.AirJumps<_resources.AirJumps) _policyFailure="Extra air jump is disabled for this search.";
-        if((allowed&SearchAbilities.WallJump)==0 && now.WallJumps<_resources.WallJumps) _policyFailure="Wall jump is disabled for this search.";
-        if((allowed&SearchAbilities.Dash)==0 && now.Dashes<_resources.Dashes) _policyFailure="Dash is disabled for this search.";
+        var now=Resources();
+        _policyFailure ??= now.DisabledUse(_resources, _job.Options);
         _resources=now;
+    }
+
+    private void ObserveUpgradeContact(MonoBehaviour target, int message, object argument, bool after)
+    {
+        if (!_observing) return;
+        var disabled = _job.Options.DisabledUpgrades;
+        var player = _simulation.Player;
+        // PhysicsWorld dispatches collision enter as 3 (trigger enter/stay/exit precede it).
+        if (!after && message == 3 && (disabled & SearchUpgrades.Zippers) != 0 &&
+            target is PlatformMover mover && argument is Collision2D collision &&
+            collision.gameObject == player.gameObject && SearchAbilityState.IsZipper(mover))
+            _policyFailure ??= "Zippers are disabled for this search.";
+        if ((disabled & SearchUpgrades.RefillOrbs) == 0 || !(target is JiggleDropScript) ||
+            !(argument is Collider2D other) || other.gameObject != player.gameObject) return;
+
+        if (!after)
+        {
+            _beforeOrbDashes = player.airDashesLeft; _beforeOrbJumps = player.airJumpsLeft;
+        }
+        else if (player.airDashesLeft > _beforeOrbDashes || player.airJumpsLeft > _beforeOrbJumps)
+            _policyFailure ??= "Refill orbs are disabled for this search.";
     }
     private void ReadState(FrameInput previous)
     {

@@ -431,6 +431,7 @@ public sealed class EngineProbe : MonoBehaviour
 
     void UpdateNativeReplay()
     {
+        bool continueEditing = File.Exists(Path.Combine(Root, "continue-editing.txt"));
         if (stage == 0 && (bool)Get("IsMainMenu") && Time.realtimeSinceStartupAsDouble - began >= 3)
         {
             stage = 1; saved = SaveHash();
@@ -440,7 +441,11 @@ public sealed class EngineProbe : MonoBehaviour
                 var store = (MovieStore)Get("Store");
                 File.Copy(Path.Combine(Root, "reference.tas.json"), store.PathFor(name));
                 Call("LoadNamed", name);
-                try { Call("StartPlayback", -1, false); }
+                try
+                {
+                    if (continueEditing) Call("ContinueEditing");
+                    else Call("StartPlayback", -1, false);
+                }
                 catch (TargetInvocationException error)
                 {
                     replayStatus = error.InnerException?.Message ?? error.Message;
@@ -448,9 +453,23 @@ public sealed class EngineProbe : MonoBehaviour
                 }
             });
         }
+        else if (stage == 1 && continueEditing && Mode == "Recording" && Frozen)
+        {
+            if (Cursor != reference.Frames.Count) throw new InvalidOperationException("The recording branch opened at the wrong frame.");
+            stage = 4;
+            Queue(() => Call("TogglePause"));
+        }
+        else if (stage == 4 && Mode == "Recording" && !Frozen && Cursor > reference.Frames.Count)
+        {
+            var movie = (Movie)Get("Movie");
+            replayFinished = movie.Frames.Count == Cursor && movie.Frames[reference.Frames.Count].Expected != null;
+            replayStatus = "Resumed paused recording and appended " + (Cursor - reference.Frames.Count) + " frame(s).";
+            stage = 3;
+            Queue(() => Call("Stop"));
+        }
         else if (stage == 1 && (Mode == "Complete" || Mode == "Desync" || !Active))
         {
-            replayFinished = Mode == "Complete" && Cursor == reference.Frames.Count;
+            replayFinished = !continueEditing && Mode == "Complete" && Cursor == reference.Frames.Count;
             replayStatus = Get("Status").ToString();
             stage = 3;
             if (Active) Queue(() => Call("Stop"));
@@ -461,7 +480,7 @@ public sealed class EngineProbe : MonoBehaviour
             SearchFiles.Write(Path.Combine(Root, "native-replay.json"), new
             {
                 Passed = replayFinished && savedProgressUnchanged, Name = reference.Name, Frame = Cursor,
-                Frames = reference.Frames.Count, Status = replayStatus, SavedProgressUnchanged = savedProgressUnchanged
+                Frames = reference.Frames.Count, ContinueEditing = continueEditing, Status = replayStatus, SavedProgressUnchanged = savedProgressUnchanged
             });
             Application.Quit(); enabled = false;
         }
@@ -654,9 +673,12 @@ public sealed class EngineProbe : MonoBehaviour
     object SearchCall(string name,params object[] args) => Search.GetType().GetMethod(name,Flags).Invoke(Search,args);
     void UpdateSearchSmoke()
     {
+        bool gpu = SearchMode == "beam" && File.Exists(Path.Combine(Root, "search-gpu.txt"));
+        bool gpuUnavailable = SearchMode == "beam" && File.Exists(Path.Combine(Root, "search-gpu-unavailable.txt"));
+        bool checkGpu = gpu || gpuUnavailable;
         if(stage==10 && Frozen && Mode=="Recording")
         {
-            stage=11;
+            stage=14;
             Queue(() => {
                 string executable=File.ReadAllText(Path.Combine(Root,"search-smoke.txt")).Trim();
                 Search.GetType().GetProperty("EngineWorkerPath",Flags).SetValue(Search,executable);
@@ -670,14 +692,44 @@ public sealed class EngineProbe : MonoBehaviour
                     var portable=Activator.CreateInstance(type,package,Path.Combine(Root,"portable-setup"),Path.GetDirectoryName(typeof(Movement).Assembly.Location));
                     Search.GetType().GetField("_portableHost",Flags).SetValue(Search,portable);
                 }
+                if (checkGpu) SearchCall("Open");
+            });
+        }
+        else if (stage == 14)
+        {
+            if (checkGpu && (bool)SearchGet("GpuCheckPending")) return;
+            if (gpu && !(bool)SearchGet("GpuSupported"))
+                throw new InvalidOperationException("GPU compatibility check failed. " + SearchGet("GpuCompatibility"));
+            if (gpu) Log("GPU compatibility check passed. " + SearchGet("GpuCompatibility"));
+            if (gpuUnavailable && (bool)SearchGet("GpuSupported"))
+                throw new InvalidOperationException("The GPU check reported support when a GPU should be unavailable.");
+            stage = 11;
+            Queue(() => {
                 var source=(Movie)Get("Movie"); searchSourceHash=SearchFiles.Hash(source); searchSourceFrames=source.Frames.Count;
                 SearchFiles.Write(Path.Combine(Root,"search-before.tas.json"),source);
                 bool checkpointBudgets=File.Exists(Path.Combine(Root,"search-checkpoint-budgets.txt"));
-                SearchCall("Start",new SearchOptions {StartFrame=searchStart,GoalSet=true,GoalX=searchGoalX,GoalY=searchGoalY,GoalRadius=1,
+                var options = new SearchOptions {StartFrame=searchStart,GoalSet=true,GoalX=searchGoalX,GoalY=searchGoalY,GoalRadius=1,
                     Horizon=checkpointBudgets?1:searchEnd-searchStart+2,Seconds=checkpointBudgets?3:20,Workers=searchWorkers,
                     UseFrameTarget=checkpointBudgets,FrameAllowance=searchEnd-searchStart+10,SecondsPerCheckpoint=checkpointBudgets,
                     UseCheckpointLookahead=checkpointBudgets,CheckpointLookaheadFrames=12,
-                    ExperimentalWorkStealing=File.Exists(Path.Combine(Root,"search-stealing.txt")),BeamWidth=16,Mode=SearchMode,Chain=searchChain,Abilities=searchAbilities,Checkpoints=searchCheckpoints});
+                    ExperimentalWorkStealing=File.Exists(Path.Combine(Root,"search-stealing.txt")),
+                    GpuAssist=gpu || gpuUnavailable,
+                    BeamWidth=16,Mode=SearchMode,Chain=searchChain,Abilities=searchAbilities,Checkpoints=searchCheckpoints};
+                if (gpuUnavailable)
+                {
+                    try
+                    {
+                        SearchCall("Start", options);
+                        throw new Exception("The controller accepted GPU Assist without a compatible GPU.");
+                    }
+                    catch (TargetInvocationException error) when (error.InnerException is InvalidOperationException unavailable &&
+                        unavailable.Message.StartsWith("GPU Assist.", StringComparison.Ordinal))
+                    {
+                        Log("Unavailable GPU rejected. " + SearchGet("GpuCompatibility"));
+                    }
+                    options.GpuAssist = false;
+                }
+                SearchCall("Start", options);
                 Log("Started native controller -> engine host " + SearchMode + " search.");
             });
         }
@@ -687,6 +739,8 @@ public sealed class EngineProbe : MonoBehaviour
             var result=(SearchResult)SearchGet("Result");
             if(!result.Finished || result.Inputs.Length==0 || result.Simulator!=EngineSearchSpec.Backend) throw new InvalidOperationException("Engine search smoke failed: " + result.Status + " / " + result.Message);
             var completedJob=(SearchJob)SearchGet("Job");
+            if(completedJob.Options.GpuAssist&&(result.GpuRollouts==0||result.GpuProposals==0))
+                throw new InvalidOperationException("GPU Assist did not screen a batch and send a proposal to the CPU. " + result.GpuStatus);
             if(SearchMode=="beam"&&!completedJob.Options.SecondsPerCheckpoint&&result.Seconds<completedJob.Options.Seconds)
                 throw new InvalidOperationException("Beam ended before its full search-time budget.");
             SearchFiles.Write(Path.Combine(Root,"search-after.tas.json"),(Movie)Get("Movie"));
@@ -706,6 +760,7 @@ public sealed class EngineProbe : MonoBehaviour
                     throw new InvalidOperationException("Checkpoint budget smoke did not exercise the allowance, ordered stages and lookahead.");
                 SearchFiles.Write(Path.Combine(Root,"search-"+SearchMode+"-smoke.json"),new {Passed=true,job.Id,job.Fps,job.Simulator,NativeVerified=true,DraftStaged=true,
                     OriginalInputsRetained=true,Frames=result.Inputs.Length,result.Evaluated,result.Refinements,result.CheckpointsReached,result.CheckpointCount,result.LookaheadSimulatedFrames,result.Seconds,RequestedSeconds=job.Options.Seconds,
+                    result.GpuStatus,result.GpuRollouts,result.GpuProposals,
                     job.Options.UseFrameTarget,job.Options.FrameAllowance,job.Options.SecondsPerCheckpoint,job.Options.CheckpointLookaheadFrames,GoalX=searchGoalX,GoalY=searchGoalY});
                 Log("PASS engine " + SearchMode + " candidate verified in game; acceptance staged only a draft.");
                 Call("DiscardTimelineEdits");

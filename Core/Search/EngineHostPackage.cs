@@ -16,7 +16,7 @@ namespace Igtap.Tas.Core.Search
         public sealed class PackageManifest
         {
             public int Version = 1, FrameAdapter = 1;
-            public string ReferenceCommit = "", GameSha256 = "";
+            public string ReferenceCommit = "", GameSha256 = "", RechargeOriginalSha256 = "";
             public PackageFile[] Files = Array.Empty<PackageFile>();
         }
         private sealed class PreparedGame
@@ -25,6 +25,7 @@ namespace Igtap.Tas.Core.Search
         }
         private readonly string _directory, _dataDirectory, _managedDirectory;
         public string HostPath => Path.Combine(_directory, "Host", "TasStudio.EngineHost.exe");
+        internal string PreparePath => Path.Combine(_directory, "Prepare", "IGTAP.EngineSim.Prep.exe");
         public EngineHostPackage(string directory, string dataDirectory, string managedDirectory)
         {
             _directory = Path.GetFullPath(directory);
@@ -45,6 +46,10 @@ namespace Igtap.Tas.Core.Search
             string game = Path.Combine(_managedDirectory, "Assembly-CSharp.dll");
             if (!File.Exists(game) || !SameHash(HashFile(game), manifest.GameSha256))
                 throw new InvalidDataException("This Bruteforce package was built for a different game version. Install a matching Tas Studio update.");
+            if (!string.IsNullOrEmpty(manifest.RechargeOriginalSha256) &&
+                (!IsHash(manifest.RechargeOriginalSha256) || !File.Exists(game + ".recharge-original") ||
+                 !SameHash(HashFile(game + ".recharge-original"), manifest.RechargeOriginalSha256)))
+                throw new InvalidDataException("The original game assembly differs from this Bruteforce build. Repair Recharge or install the matching Tas Studio update.");
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in manifest.Files)
             {
@@ -86,7 +91,7 @@ namespace Igtap.Tas.Core.Search
             Directory.CreateDirectory(staging);
             // The installed game is read only. Prep writes into this private
             // staging directory; publish the generated assembly only on success.
-            RunPreparation(Path.Combine(_directory, "Prepare", "IGTAP.EngineSim.Prep.exe"), new[] {
+            RunPreparation(PreparePath, new[] {
                 "retarget", _managedDirectory, staging, Path.Combine(_directory, "cuts.txt"), Path.Combine(_directory, "hooks.txt"),
                 Path.Combine(host, "IGTAP.UnityShim.dll"), Path.Combine(_directory, "static-allow.txt") }, cancellation);
             string generated = Path.Combine(staging, "Assembly-CSharp.dll");

@@ -57,6 +57,11 @@ namespace Igtap.Tas.Core.Search
                     var direction = move;
                     if (!_job.OmniDashUnlocked) direction = new MotionVector(p.FacingRight ? 1 : -1, 0);
                     if (direction.Magnitude < .01f) direction = new MotionVector(p.FacingRight ? 1 : -1, 0);
+                    if ((_job.Options.DisabledUpgrades & SearchUpgrades.OmniDash) != 0 && direction.Y != 0)
+                    { unsupported = "Omni dash is disabled for this search."; return false; }
+                    if ((_job.Options.DisabledUpgrades & SearchUpgrades.BlockSwap) != 0 &&
+                        (_job.StartingUnlocks.GetValueOrDefault().Upgrades & SearchUpgrades.BlockSwap) != 0)
+                    { unsupported = "Block swap is disabled for this search."; return false; }
                     direction *= 1 / direction.Magnitude;
                     p.DashDirection = direction; p.ControlVelocity = direction * (tuning.DashSpeed * 10);
                     p.Dashing = true; p.Cutscene = 1; p.DashFramesRemaining = Math.Max(1, tuning.DashFrames);

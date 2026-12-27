@@ -178,8 +178,9 @@ namespace Igtap.Tas.Runtime
         public WorldWitness CaptureWorld() => WorldCheckpoint.Capture();
         public WorldWitness CaptureReplayWorld() => WorldCheckpoint.CaptureReplay();
         public MotionVector SearchWorldPosition() => SearchExport.PlayerWorld(Player);
-        public Core.Search.AbilityResources SearchResources() => new Core.Search.AbilityResources { AirJumps = Player.airJumpsLeft,
-            Dashes = Player.airDashesLeft, WallJumps = Player.wallJumpsLeft, Alive = IsAlive && !(bool)_deadField.GetValue(Player) };
+        public Core.Search.AbilityResources SearchResources(Core.Search.SearchUpgrades disabled) =>
+            SearchAbilityState.Resources(Player, IsAlive && !(bool)_deadField.GetValue(Player), disabled);
+        public Core.Search.SearchUnlocks SearchUnlocks() => SearchAbilityState.Unlocks(Player);
         public void CaptureSearch(TasSession session, Core.Search.SearchJob job) => SearchExport.Capture(session, job);
         public Core.Search.SearchBody[] CaptureSearchMap(TasSession session){var job=new Core.Search.SearchJob{Fps=session.Movie.FrameRate,Options=session.Search.Options.Copy()};SearchExport.Capture(session,job,true);return job.Geometry;}
         private bool _enginePreviousHistory;

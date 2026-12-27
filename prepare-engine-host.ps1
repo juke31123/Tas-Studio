@@ -27,8 +27,17 @@ foreach ($file in @('Directory.Build.props', 'enginesim\cuts.txt', 'enginesim\ho
 $compatibility = Join-Path $hostRoot 'Compatibility'
 $escapedCompatibility = [System.Security.SecurityElement]::Escape($compatibility)
 $escapedCore = [System.Security.SecurityElement]::Escape((Join-Path $PSScriptRoot 'Core'))
+$escapedGpu = [System.Security.SecurityElement]::Escape((Join-Path $hostRoot 'Gpu'))
 @"
 <Project>
+  <PropertyGroup Condition="'`$(AssemblyName)' == 'IGTAP.EngineSim.Prep'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup Condition="'`$(AssemblyName)' == 'IGTAP.EngineSim.Prep'">
+    <Compile Include="$escapedCompatibility\RechargeAssemblySource.cs" />
+    <Compile Include="$escapedGpu\OpenClBeamDevice.cs;$escapedGpu\GpuCheckCommand.cs" />
+    <EmbeddedResource Include="$escapedGpu\BeamScreen.cl" LogicalName="TasStudio.BeamScreen.cl" />
+  </ItemGroup>
   <ItemGroup Condition="'`$(AssemblyName)' == 'IGTAP.UnityShim'">
     <Compile Include="$escapedCompatibility\FrameControls.cs" />
     <Compile Include="$escapedCompatibility\MenuPresentation.cs" />
@@ -43,6 +52,7 @@ $escapedCore = [System.Security.SecurityElement]::Escape((Join-Path $PSScriptRoo
     <Compile Include="$escapedCompatibility\FramePhysics.cs" />
     <Compile Include="$escapedCompatibility\FrameEconomy.cs" />
     <Compile Include="$escapedCompatibility\FrameCoverage.cs" />
+    <Compile Include="$escapedCompatibility\FrameRechargeContacts.cs" />
     <Compile Include="$escapedCompatibility\FrameSearch.cs" />
     <Compile Include="$escapedCompatibility\FrameCheckpoints.cs" />
     <Compile Include="$escapedCore\Simulation\NativeFrameClock.cs" />
@@ -51,6 +61,34 @@ $escapedCore = [System.Security.SecurityElement]::Escape((Join-Path $PSScriptRoo
   </ItemGroup>
 </Project>
 "@ | Set-Content -LiteralPath (Join-Path $cache 'Directory.Build.targets') -Encoding UTF8
+
+$prepPath = Join-Path $cache 'enginesim\Prep\Program.cs'
+$prep = [IO.File]::ReadAllText($prepPath)
+$readGame = 'AssemblyDefinition game = Load(managedDir, "Assembly-CSharp.dll");'
+$writeGame = 'game.Write(Path.Combine(outDir, "Assembly-CSharp.dll"));'
+$dispatch = 'switch (args.FirstOrDefault())'
+if (!$prep.Contains($readGame) -or !$prep.Contains($writeGame) -or !$prep.Contains($dispatch)) { throw 'Unexpected game retargeting entry point.' }
+$prep = $prep.Replace($dispatch, 'if (args.Length == 1 && args[0] == "gpu-check") return GpuCheckCommand.Run();' + "`n            " + $dispatch)
+$readOffset = $prep.IndexOf($readGame, $prep.IndexOf('static int Retarget(', [StringComparison]::Ordinal), [StringComparison]::Ordinal)
+$prep = $prep.Remove($readOffset, $readGame.Length).Insert($readOffset,
+    'string source = RechargeAssemblySource.SelectFile(managedDir);' + "`n" +
+    '        using AssemblyDefinition game = Load(managedDir, source);' + "`n" +
+    '        RechargeAssemblySource.AddSurfaceWitness(game, managedDir, source);')
+$prep = $prep.Replace($writeGame, $writeGame + "`n" +
+    '        File.WriteAllText(Path.Combine(outDir, "game-source.sha256"), RechargeAssemblySource.Hash(Path.Combine(managedDir, source)));')
+[IO.File]::WriteAllText($prepPath, $prep)
+
+$runtimeProject = Join-Path $cache 'enginesim\Runtime\IGTAP.EngineSim.Runtime.csproj'
+$runtimeXml = [IO.File]::ReadAllText($runtimeProject)
+$target = '<Target Name="RetargetGame"'
+$runtimeXml = $runtimeXml.Replace($target, @'
+<ItemGroup>
+    <RechargeOriginal Include="$(GameManaged)\Assembly-CSharp.dll.recharge-original" Condition="Exists('$(GameManaged)\Assembly-CSharp.dll.recharge-original')" />
+  </ItemGroup>
+  <Target Name="RetargetGame"
+'@).Replace('Inputs="$(GameManaged)\Assembly-CSharp.dll;', 'Inputs="$(GameManaged)\Assembly-CSharp.dll;@(RechargeOriginal);'
+).Replace('Outputs="$(RetargetedGame)"', 'Outputs="$(RetargetedGame);$(MSBuildThisFileDirectory)..\obj\game\game-source.sha256"')
+[IO.File]::WriteAllText($runtimeProject, $runtimeXml)
 
 # Changes apply exclusively to the generated, ignored build cache. Keep these
 # substitutions exact so an upstream change cannot silently alter the adapter.
@@ -129,6 +167,11 @@ $physics=$physics.Replace($dispatch,'                StudioMessage?.Invoke(handl
 $externalGuard='            CollectPlayerTouch();'
 if (($physics.Split([string[]]@($externalGuard),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected custom-map contact guard surface.' }
 $physics=$physics.Replace($externalGuard,$externalGuard+"`n"+'            StudioCheckExternalContacts();')
+$triggerSend = '                Call(p.A, message, p.B.Collider);'
+$triggerSendOther = '                Call(p.B, message, p.A.Collider);'
+if (!$physics.Contains($triggerSend) -or !$physics.Contains($triggerSendOther)) { throw 'Unexpected trigger dispatch.' }
+$physics = $physics.Replace($triggerSend, $triggerSend + "`n" + '                SendRechargeContact(p.A, p.B, message);'
+).Replace($triggerSendOther, $triggerSendOther + "`n" + '                SendRechargeContact(p.B, p.A, message);')
 $initialBuild='                Rebuild(state);'
 if (($physics.Split([string[]]@($initialBuild),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected initial fixture registration surface.' }
 # The supported TAS bootstrap registers terrain before actors. Resource object

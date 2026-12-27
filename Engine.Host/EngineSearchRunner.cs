@@ -61,8 +61,9 @@ internal static class EngineSearchRunner
                 contacts.AddOrUpdate(Thread.CurrentThread.ManagedThreadId,simulation.RecoveredContactSamples,(_,old)=>Math.Max(old,simulation.RecoveredContactSamples));
                 velocityResiduals.AddOrUpdate(Thread.CurrentThread.ManagedThreadId,simulation.AdditionalVelocityResiduals,(_,old)=>Math.Max(old,simulation.AdditionalVelocityResiduals));return simulation;
             };
+            using var gpu = job.Options.GpuAssist ? new BeamGpuAssist() : null;
             SearchResult Algorithm(SearchJob j,Func<bool> stop,Action<SearchResult> report,Func<SearchJob,ISearchSimulation> create)=>
-                j.Options.Mode=="wave"?WaveSearch.Run(j,stop,report,create):j.Options.Mode=="chain"?new ChainSearch().Run(j,stop,report,create):new SectionSearch().Run(j,stop,report,create);
+                j.Options.Mode=="wave"?WaveSearch.Run(j,stop,report,create):j.Options.Mode=="chain"?new ChainSearch().Run(j,stop,report,create):new SectionSearch().Run(j,stop,report,create,gpu);
             var result=CheckpointSearch.Run(job,Cancel,Progress,factory,Algorithm);
             if(contacts.Values.Any(n=>n>0)||velocityResiduals.Values.Any(n=>n>0))
                 result.Message+=" Custom-map prefix had transient contact differences; positions remained within "+CustomMapPhysics.PrefixTolerance+" units and the search-start state passed the normal checks. Native candidate verification is required.";

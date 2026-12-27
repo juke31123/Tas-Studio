@@ -4,6 +4,7 @@ param(
     [string]$TasPath,
     [string]$ReferenceTasPath,
     [switch]$ReplayOnly,
+    [switch]$ContinueEditing,
     [int]$ReferenceEndFrame = -1,
     [ValidateRange(0,999999)][int]$ReferenceCaptureStartFrame = 0,
     [switch]$SearchSmoke,
@@ -28,6 +29,8 @@ param(
     [int]$SearchSmokeEndFrame = 130,
     [ValidateRange(1,32)][int]$SearchWorkers = 2,
     [switch]$ExperimentalWorkStealing,
+    [switch]$GpuAssist,
+    [switch]$ExpectGpuUnavailable,
     [int]$PhysicsDiagnosticsEndFrame = 0,
     [int[]]$FrameRates = @(),
     [string]$EngineHostPath,
@@ -61,11 +64,16 @@ if ($null -eq $referencePath -and $PSBoundParameters.ContainsKey('ReferenceEndFr
 if ($ReplayOnly -and (!$referencePath -or $ReferenceEndFrame -ne $recording.Frames.Count -or $ReferenceCaptureStartFrame -gt 0 -or $SearchSmoke -or $TrajectorySmoke -or $VerifyCompactMovie)) {
     throw 'ReplayOnly needs a full reference TAS without simulator capture or search options.'
 }
+if ($ContinueEditing -and !$ReplayOnly) { throw 'ContinueEditing requires ReplayOnly.' }
 if ($ReferenceCaptureStartFrame -gt 0 -and ($null -eq $referencePath -or $ReferenceCaptureStartFrame -ge $ReferenceEndFrame)) { throw 'ReferenceCaptureStartFrame requires a reference and must precede ReferenceEndFrame.' }
 if ($ReferenceCaptureStartFrame -gt 0 -and $TrajectorySmoke -and $TrajectoryAnchorFrame -ne $ReferenceCaptureStartFrame) { throw 'A late reference trajectory must start at ReferenceCaptureStartFrame.' }
 if($SearchSmoke -and ($null -eq $referencePath -or $SearchSmokeStartFrame -lt 0 -or $SearchSmokeEndFrame -le $SearchSmokeStartFrame -or $ReferenceEndFrame -le $SearchSmokeEndFrame)) { throw 'SearchSmoke requires a captured reference containing the entire selected start/end range.' }
 if($SearchCheckpoints -and !$SearchSmoke){throw 'SearchCheckpoints requires SearchSmoke.'}
 if($CheckpointBudgets -and !$SearchCheckpoints){throw 'CheckpointBudgets requires SearchCheckpoints.'}
+if($GpuAssist -and (!$SearchSmoke -or $SearchModes -notcontains 'beam')){throw 'GpuAssist requires a Beam search smoke test.'}
+if($ExpectGpuUnavailable -and ($GpuAssist -or !$SearchSmoke -or $SearchModes -notcontains 'beam')){
+    throw 'ExpectGpuUnavailable requires a Beam search smoke test with GpuAssist off.'
+}
 if($MapSaveIsolation -and !$CustomMapId){throw 'MapSaveIsolation requires CustomMapId.'}
 if($HotInstallMap -and (!$CustomMapId -or $referencePath)){throw 'HotInstallMap requires a prototype CustomMapId without ReferenceTasPath.'}
 if($VerifyCompactMovie -and !$referencePath){throw 'VerifyCompactMovie requires ReferenceTasPath.'}
@@ -102,6 +110,7 @@ if ($referencePath) {
     Write-Host "Reference recording: $($recording.Name), frames [0,$ReferenceEndFrame). Original file remains read-only."
 }
 if($ReplayOnly){New-Item -ItemType File -Path (Join-Path $run 'native-replay-only.txt') | Out-Null}
+if($ContinueEditing){New-Item -ItemType File -Path (Join-Path $run 'continue-editing.txt') | Out-Null}
 $buildLog = Join-Path $run 'build.log'
 & dotnet build (Join-Path $PSScriptRoot 'RechargeTas.csproj') -c Release --nologo "-p:ManagedDir=$managed" "-p:HarmonyPath=$HarmonyPath" *> $buildLog
 if ($LASTEXITCODE -ne 0) { throw "Mod build failed: $buildLog" }
@@ -140,6 +149,8 @@ try {
         Set-Content -LiteralPath (Join-Path $run 'search-modes.txt') -Value ($SearchModes -join ',')
         Set-Content -LiteralPath (Join-Path $run 'search-workers.txt') -Value $SearchWorkers
         if($ExperimentalWorkStealing){Set-Content -LiteralPath (Join-Path $run 'search-stealing.txt') -Value 'true'}
+        if($GpuAssist){Set-Content -LiteralPath (Join-Path $run 'search-gpu.txt') -Value 'true'}
+        if($ExpectGpuUnavailable){Set-Content -LiteralPath (Join-Path $run 'search-gpu-unavailable.txt') -Value 'true'}
         if($SearchCheckpoints){Set-Content -LiteralPath (Join-Path $run 'search-checkpoints.txt') -Value 'true'}
         if($CheckpointBudgets){Set-Content -LiteralPath (Join-Path $run 'search-checkpoint-budgets.txt') -Value 'true'}
     }

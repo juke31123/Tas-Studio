@@ -9,10 +9,10 @@ namespace Igtap.Tas.Runtime
         private readonly TasSession _session;
         private readonly Func<bool> _enabled;
         private readonly Action _openDesktop;
-        private bool _waitingForRun;
+        private SessionMode? _launchMode;
         public bool Busy { get; private set; }
         public string Error { get; private set; } = "";
-        public bool CanLaunch => _enabled() && !Busy && !_waitingForRun && !_session.Active && !_session.HasPendingEdits && _session.IsMainMenu;
+        public bool CanLaunch => _enabled() && !Busy && !_launchMode.HasValue && !_session.Active && !_session.HasPendingEdits && _session.IsMainMenu;
         public TasLauncher(TasSession session, Func<bool> enabled, Action openDesktop)
         { _session = session; _enabled = enabled; _openDesktop = openDesktop; }
         private void Submit(Action action)
@@ -31,23 +31,27 @@ namespace Igtap.Tas.Runtime
             var selected = setup.Clone();
             Submit(() => {
                 selected.Validate(); _session.FileName = MovieStore.NormalizeName(name);
-                _session.StartPaused = true; _session.StartConfiguredRecording(selected); _waitingForRun = true;
+                _session.StartPaused = true; _session.StartConfiguredRecording(selected); _launchMode = SessionMode.Recording;
             });
         }
         public void Replay() => Submit(() => {
             // Stop at the verified start before handing controls to the desktop.
-            _session.StartPlayback(0); _waitingForRun = true;
+            _session.StartPlayback(0); _launchMode = SessionMode.Playback;
+        });
+        public void ContinueEditing() => Submit(() => {
+            _session.ContinueEditing();
+            _launchMode = SessionMode.Recording;
         });
         public void Tick()
         {
-            if (!_waitingForRun) return;
-            if (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback)
+            if (!_launchMode.HasValue) return;
+            if (_session.Frozen && _session.Mode == _launchMode.Value)
             {
-                _waitingForRun = false;
+                _launchMode = null;
                 try { _openDesktop(); } catch (Exception e) { Error = "Could not open desktop controls: " + e.Message; }
             }
-            else if (!_session.Active || _session.Mode == SessionMode.Desync)
-            { _waitingForRun = false; Error = _session.Status; }
+            else if (!_session.Active || _session.Mode == SessionMode.Desync || _session.Mode == SessionMode.Complete)
+            { _launchMode = null; Error = _session.Status; }
         }
     }
 }

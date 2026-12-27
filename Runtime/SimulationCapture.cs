@@ -45,6 +45,7 @@ namespace Igtap.Tas.Runtime
         private static SpringScript[] _springs = Array.Empty<SpringScript>();
         private static upgradeBox[] _boxes=Array.Empty<upgradeBox>();
         private static localUpgrades[] _upgrades=Array.Empty<localUpgrades>();
+        private static MonoBehaviour[] _rechargeContacts = Array.Empty<MonoBehaviour>();
         private sealed class RestHistory { public int Pus; public bool Awake; public Vector2 Position; public float Rotation; }
         private static readonly Dictionary<Rigidbody2D,RestHistory> MoverRest = new Dictionary<Rigidbody2D,RestHistory>();
         private static readonly FieldInfo MoverBody = typeof(PlatformMover).GetField("body", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -151,6 +152,25 @@ namespace Igtap.Tas.Runtime
                 ["layerCollisionMasks"] = new JArray(Enumerable.Range(0, 32).Select(Physics2D.GetLayerCollisionMask)) };
             var nodes = new JArray(); world["objects"] = nodes;
             var external=new JArray();world["externalMechanics"]=external;
+            var rechargeContacts = new JArray();
+            world["rechargeContacts"] = rechargeContacts;
+            var handledContacts = new Dictionary<MonoBehaviour, JObject>();
+            bool hasPhysicsBoxes = allComponents.Any(c => c.GetType().FullName == "Recharge.Module.Maps.MapPhysicsBox");
+            var vanillaZippers = new HashSet<MonoBehaviour>();
+            var hiddenKeepers = new HashSet<MonoBehaviour>();
+            var hiddenObjects = new JArray();
+            world["rechargeHiddenObjects"] = hiddenObjects;
+            foreach (var script in allComponents.OfType<MonoBehaviour>())
+            {
+                if (!script.enabled) continue;
+                if (!hasPhysicsBoxes && RechargeContactCapture.UsesVanillaZipperMotion(script)) vanillaZippers.Add(script);
+                var hidden = RechargeContactCapture.HiddenObjects(script);
+                if (hidden != null)
+                {
+                    hiddenKeepers.Add(script);
+                    hiddenObjects.Add(hidden);
+                }
+            }
             using(session.Profiler.Measure(ProfileSection.CaptureMetadata))foreach (var go in objects)
             {
                 var t = go.transform;
@@ -174,11 +194,36 @@ namespace Igtap.Tas.Runtime
                         // Detached geometry remains usable on custom maps. Stop
                         // unknown Navigator interactions instead of silently
                         // treating an upgrade/group/area trigger as empty space.
-                        string[] mechanics=collider.GetComponentsInParent<MonoBehaviour>(true).Where(script=>script!=null&&script.enabled&&
+                        var mechanics=collider.GetComponentsInParent<MonoBehaviour>(true).Where(script=>script!=null&&script.enabled&&
                             (AssemblyName(script.GetType())=="Recharge.Module.Maps"||AssemblyName(script.GetType())=="RechargeMaps")&&
-                            !new[]{"MapFinishLog","MapCloneVisibility","MapCreditsShow"}.Contains(script.GetType().Name))
-                            .Select(script=>script.GetType().Name).Distinct().ToArray();
-                        if(mechanics.Length>0)external.Add(new JObject{["collider"]=collider.GetInstanceID(),["types"]=new JArray(mechanics)});
+                            !new[]{"MapFinishLog","MapCloneVisibility","MapCreditsShow","MapZoneArtKeeper","MapPlatformTint"}.Contains(script.GetType().Name) &&
+                            !vanillaZippers.Contains(script) && !hiddenKeepers.Contains(script));
+                        HashSet<string> unresolved = null;
+                        foreach (var script in mechanics)
+                        {
+                            if (script.gameObject == go || script.gameObject == collider.attachedRigidbody?.gameObject)
+                            {
+                                if (!handledContacts.TryGetValue(script, out var contact))
+                                {
+                                    contact = RechargeContactCapture.Describe(script);
+                                    handledContacts.Add(script, contact);
+                                    if (contact != null)
+                                    {
+                                        contact["colliders"] = new JArray();
+                                        contact["id"] = script.GetInstanceID();
+                                        rechargeContacts.Add(contact);
+                                    }
+                                }
+                                if (contact != null)
+                                {
+                                    // A placed upgrade's solid casing has no custom collision callback.
+                                    if (collider.isTrigger) ((JArray)contact["colliders"]).Add(collider.GetInstanceID());
+                                    continue;
+                                }
+                            }
+                            (unresolved ??= new HashSet<string>()).Add(script.GetType().Name);
+                        }
+                        if(unresolved!=null)external.Add(new JObject{["collider"]=collider.GetInstanceID(),["types"]=new JArray(unresolved)});
                         // Collider2D's effective material can be inherited from
                         // its body. Keep the native friction/bounciness getters.
                         var baked=nativeShapes[collider.GetInstanceID()];
@@ -204,6 +249,7 @@ namespace Igtap.Tas.Runtime
                     components.Add(part);
                 }
             }
+            _rechargeContacts = handledContacts.Where(pair => pair.Value != null).Select(pair => pair.Key).ToArray();
             var statics = new JArray(); world["statics"] = statics;
             // Reading a static can run its type initializer. Limit capture to
             // instantiated component types whose constructors already ran.
@@ -291,6 +337,7 @@ namespace Igtap.Tas.Runtime
             sample.Fields["clock/capture-ticks"] = Time.captureDeltaTimeRational.Count.ToString(CultureInfo.InvariantCulture);
             SimulationFieldCapture.AddRandom(sample.Fields, UnityEngine.Random.state);
             SimulationFieldCapture.AddEconomy(sample.Fields, globalStats.currencyLookup, globalStats.globalUpgradeDict);
+            foreach (var contact in _rechargeContacts) if (contact != null) RechargeContactCapture.AddWitness(sample.Fields, contact);
             if(VmanScript.isCurrentlyVman)SimulationFieldCapture.AddVman(sample.Fields,VmanScript.vmanTimeLeft,VmanScript.vmanScore);
             foreach(var box in _boxes)if(box!=null)SimulationFieldCapture.AddCashBox(sample.Fields,box,box.GetInstanceID());
             foreach(var upgrades in _upgrades)if(upgrades!=null)SimulationFieldCapture.AddLocalUpgrades(sample.Fields,upgrades,upgrades.GetInstanceID());

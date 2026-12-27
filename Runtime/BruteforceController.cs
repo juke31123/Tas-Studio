@@ -55,6 +55,7 @@ namespace Igtap.Tas.Runtime
         private Task<string> _setup;
         private CancellationTokenSource _setupCancellation;
         private bool _portableReady, _setupCancelled;
+        private readonly BeamGpuCompatibility _gpu = new BeamGpuCompatibility();
         public SearchOptions Options { get; private set; } = new SearchOptions();
         public SearchResult Result { get; private set; } = new SearchResult();
         public SearchJob Job { get; private set; }
@@ -62,6 +63,9 @@ namespace Igtap.Tas.Runtime
         public bool Verifying => _verifying;
         public bool CanAccept => _verified && Result.Inputs.Length > 0 && !Busy && _session.Active && _session.Frozen && !_session.HasPendingEdits;
         public bool CanStart => !Busy && _session.Active && _session.Frozen && _session.CanEditTimeline && !_session.HasPendingEdits;
+        public bool GpuSupported => _gpu.Supported;
+        internal bool GpuCheckPending => _gpu.Pending;
+        public string GpuCompatibility => _gpu.Status;
         internal string WorkerPath { get; set; }
         internal string EngineWorkerPath { get; set; }
         public BruteforceController(TasSession session, string root)
@@ -81,7 +85,15 @@ namespace Igtap.Tas.Runtime
         }
         public void Open()
         {
+            CheckGpuSupport();
             if (!Options.GoalSet && _session.Active && _session.Frozen && !_session.WaitingForLoad) GoalFromPlayer();
+        }
+        private void CheckGpuSupport()
+        {
+            bool usesEngine = !string.IsNullOrEmpty(EngineWorkerPath) && (_session.Adapter as object) is IEngineSearchCapture;
+            // The portable preparer can run the probe before the user has
+            // generated their local game assembly on first search.
+            _gpu.Check(usesEngine ? _portableHost?.PreparePath ?? EngineWorkerPath : WorkerPath);
         }
         public void Configure(SearchOptions options)
         {
@@ -105,6 +117,11 @@ namespace Igtap.Tas.Runtime
         public void Start(SearchOptions options)
         {
             if (!CanStart) throw new InvalidOperationException("Pause recording or playback and save/discard edits before starting a search.");
+            if (options.GpuAssist)
+            {
+                CheckGpuSupport();
+                if (!GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
+            }
             Configure(options);
             if(_engineHostError!=null) throw new InvalidOperationException(_engineHostError);
             if (options.StartFrame > _session.Cursor) throw new InvalidOperationException("Record or replay through the selected start frame before searching from it.");
@@ -245,8 +262,8 @@ namespace Igtap.Tas.Runtime
                         var at = _session.Adapter.SearchWorldPosition();
                         _verifiedCheckpoint=_verificationRoute.Advance(_verifiedCheckpoint,at);var last=_verificationRoute[_verificationRoute.Count-1];
                         double dx = at.X - last.X, dy = at.Y - last.Y;
-                        ObserveResources(_session.Adapter.SearchResources());
-                        _verified = _policyFailure == null && _session.Adapter.SearchResources().Alive && _verifiedCheckpoint==_verificationRoute.Count && dx * dx + dy * dy <= last.Radius*last.Radius;
+                        ObserveResources();
+                        _verified = _policyFailure == null && _verifiedCheckpoint==_verificationRoute.Count && dx * dx + dy * dy <= last.Radius*last.Radius;
                         _verifying = false; Result.Verification = _verified ? "Goal verified in game" : "Rejected";
                         Result.CheckpointsReached=_verifiedCheckpoint;Result.CheckpointCount=_verificationRoute.Count;
                         Result.Message = _verified ? "Native replay visited every checkpoint in order and reached the finish. Accept result stages a replacement from frame " + Options.StartFrame + ". Save edits applies it." :
@@ -277,17 +294,25 @@ namespace Igtap.Tas.Runtime
             _verification = Candidate(); _session.VerifySearchCandidate(_verification); _verifying = true; _verified = false;
             Result.Verification = "Verifying in game"; Result.Message = "Native replay of the original prefix and candidate; gameplay inputs are locked.";
         }
-        public void ObserveResources(AbilityResources resources)
+        private bool CheckingCandidate => _verifying && (_session.Mode == SessionMode.Playback || _session.Mode == SessionMode.Complete) &&
+            _session.Cursor >= Options.StartFrame;
+
+        public void ObserveResources()
         {
-            if (!_verifying || _session.Mode != SessionMode.Playback && _session.Mode != SessionMode.Complete || _session.Cursor < Options.StartFrame) return;
-            if (!resources.Alive) _policyFailure = "Rejected: native replay died during the searched section.";
-            if (_trackingResources)
-            {
-                if ((Options.Abilities & SearchAbilities.AirJump) == 0 && resources.AirJumps < _resources.AirJumps) _policyFailure = "Rejected: native replay used a disabled air jump.";
-                if ((Options.Abilities & SearchAbilities.Dash) == 0 && resources.Dashes < _resources.Dashes) _policyFailure = "Rejected: native replay used a disabled dash.";
-                if ((Options.Abilities & SearchAbilities.WallJump) == 0 && resources.WallJumps >= 0 && resources.WallJumps < _resources.WallJumps) _policyFailure = "Rejected: native replay used a disabled wall jump.";
-            }
+            if (CheckingCandidate) ObserveResources(_session.Adapter.SearchResources(Options.DisabledUpgrades));
+        }
+
+        internal void ObserveResources(AbilityResources resources)
+        {
+            if (!CheckingCandidate) return;
+            if (!resources.Alive) _policyFailure ??= "Rejected: native replay died during the searched section.";
+            if (_trackingResources) _policyFailure ??= resources.DisabledUse(_resources, Options);
             _trackingResources = true; _resources = resources;
+        }
+
+        public void ObserveUpgradeUse(SearchUpgrades upgrade, string message)
+        {
+            if (CheckingCandidate && (Options.DisabledUpgrades & upgrade) != 0) _policyFailure ??= message;
         }
         private Movie Candidate()
         {
@@ -330,6 +355,7 @@ namespace Igtap.Tas.Runtime
         }
         public void Dispose()
         {
+            _gpu.Dispose();
             Cancel();
             if (_setup != null)
             {

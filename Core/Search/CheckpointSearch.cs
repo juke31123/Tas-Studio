@@ -120,6 +120,8 @@ namespace Igtap.Tas.Core.Search
             target.PlateauDrifts+=stage.PlateauDrifts;target.ChainCombinations=Math.Max(target.ChainCombinations,stage.ChainCombinations);
             target.StateHits+=stage.StateHits;target.StateReplays+=stage.StateReplays;target.ReplayFrames+=stage.ReplayFrames;
             target.LookaheadSimulatedFrames+=stage.LookaheadSimulatedFrames;target.WorkerTasks+=stage.WorkerTasks;target.StolenTasks+=stage.StolenTasks;
+            target.GpuRollouts += stage.GpuRollouts; target.GpuProposals += stage.GpuProposals;
+            if (!string.IsNullOrEmpty(stage.GpuStatus)) target.GpuStatus = stage.GpuStatus;
             target.CacheBytes=Math.Max(target.CacheBytes,stage.CacheBytes);target.BlockedExamples=target.BlockedExamples.Concat(stage.BlockedExamples).Distinct().Take(8).ToArray();
         }
     }

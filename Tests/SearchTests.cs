@@ -27,6 +27,31 @@ internal static class SearchTests
             bad = FlatJob(); bad.Options.Workers = 0; Reject(bad.Validate, "Zero workers");
             bad = FlatJob(); bad.Options.GlitchPolicy = "all"; Reject(bad.Validate, "Unsupported glitch simulation");
             bad = FlatJob(); bad.Geometry[0].MinX = float.NegativeInfinity; Reject(bad.Validate, "Bad geometry");
+            bad = FlatJob(); bad.Options.DisabledUpgrades = (SearchUpgrades)16; Reject(bad.Validate, "Unknown ability restriction");
+            var beforeAbilityUse = new AbilityResources { Dashes = 2, BlueBlocksActive = false };
+            var verticalDash = new AbilityResources { Dashes = 1, VerticalDash = true, BlueBlocksActive = false };
+            var horizontalDash = new AbilityResources { Dashes = 1, BlueBlocksActive = false };
+            var swapped = new AbilityResources { Dashes = 1, BlueBlocksActive = true };
+            var abilities = new SearchOptions();
+            Check(verticalDash.DisabledUse(beforeAbilityUse, abilities) == null, "Old options still allow omni dash");
+            abilities.DisabledUpgrades = SearchUpgrades.OmniDash;
+            Check(verticalDash.DisabledUse(beforeAbilityUse, abilities)?.Contains("Omni dash") == true, "Reject vertical or diagonal dash when restricted");
+            Check(horizontalDash.DisabledUse(beforeAbilityUse, abilities) == null, "Omni dash restriction preserves horizontal dash");
+            Check(verticalDash.DisabledUse(verticalDash, abilities) == null, "An ongoing dash from the start state is allowed");
+            Check(new AbilityResources { Dashes = 1, VerticalDash = true }.DisabledUse(horizontalDash, abilities) != null, "Reject late vertical dash aim");
+            abilities.DisabledUpgrades = SearchUpgrades.BlockSwap;
+            Check(swapped.DisabledUse(beforeAbilityUse, abilities)?.Contains("Block swap") == true, "Reject automatic block swap when dashing");
+            Check(horizontalDash.DisabledUse(beforeAbilityUse, abilities) == null, "Dash without a block swap is permitted");
+            SearchFiles.Write(Path.Combine(path, "abilities.json"), abilities);
+            Check(SearchFiles.Read<SearchOptions>(Path.Combine(path, "abilities.json")).DisabledUpgrades == SearchUpgrades.BlockSwap,
+                "The worker receives the saved upgrade restrictions");
+            using (var gpu = new BeamGpuCompatibility())
+            {
+                Check(!gpu.Supported, "GPU support is disabled until checked");
+                gpu.Check(Path.Combine(path, "missing-worker.exe"));
+                Check(System.Threading.SpinWait.SpinUntil(() => !gpu.Pending, 3000), "Missing GPU worker probe completes");
+                Check(!gpu.Supported && gpu.Status.Contains("worker is missing"), "GPU stays disabled when the probe cannot run");
+            }
             var simulator = new StaticPlatformSimulation(job); var snapshot = simulator.State.Copy();
             for (int i = 0; i < 8; i++) Check(simulator.Step(new FrameInput { X = 1 }, SearchAbilities.None, out _), "Flat static rollout advances");
             var endpoint = simulator.State.Copy(); simulator.Restore(snapshot);

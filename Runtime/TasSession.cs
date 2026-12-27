@@ -283,6 +283,7 @@ namespace Igtap.Tas.Runtime
             var replay = ValidatePlayback(Movie, seek);
             _seek = seek; _seekBranch = branch; Begin(true, replay.Start, replay.Notice);
         }
+        public void ContinueEditing() => StartPlayback(Movie.Frames.Count, true);
         internal void PrepareSearchStart(Movie original, int frame)
         {
             var replay = ValidatePlayback(original, frame);
@@ -483,6 +484,7 @@ namespace Igtap.Tas.Runtime
                 if (!Adapter.IsAlive) throw new InvalidOperationException("Player was replaced or disabled during the movie.");
                 if (Mode == SessionMode.Complete || Mode == SessionMode.Desync) return;
                 _fixedTicks = 0; _frameOpen = true;
+                if (Search?.Verifying == true) Search.ObserveResources();
                 _clock.BeginFrame();
                 MovementTimers.Advance(Time.deltaTime);
             }
@@ -760,15 +762,20 @@ namespace Igtap.Tas.Runtime
                 PauseNow(); Status = "Savestate restored at frame " + Cursor + ". Recording is paused; use Pause / Run to resume or Step frame to advance.";
                 return;
             }
-            if (_seekBranch)
+            bool branch = _seekBranch;
+            _seekBranch = false;
+            if (branch)
             {
                 // Save the original before truncating so rerecords are recoverable.
                 Store.Save(FileName + "-before-branch", Movie);
                 Timeline.Branch(Movie, Cursor); Dirty = true;
                 _playing = false; Mode = SessionMode.Recording;
+                UseTimelineInput = UseAuthoredInput = false;
             }
             else if (Cursor == Movie.Frames.Count) Mode = SessionMode.Complete;
-            PauseNow(); Status = "Reached frame " + Cursor + (_seekBranch ? ". Recording branch is paused." : ". Playback is paused.");
+            PauseNow(); Status = "Reached frame " + Cursor + (branch
+                ? ". Recording is paused. Use " + Bindings.Label(TasShortcut.Pause) + " to record new inputs."
+                : ". Playback is paused.");
         }
         public void BranchHere()
         {

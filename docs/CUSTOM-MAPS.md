@@ -1,4 +1,4 @@
-# Custom maps and VMAN (0.18.0)
+# Custom maps and VMAN
 
 Open **Mods > Tas Studio > Create New Tas**. The start-position list includes
 installed Navigator maps as **Custom: <map name>**, after the built-in levels.
@@ -26,6 +26,12 @@ stop verification. Hub metadata does not affect the fingerprint.
 Map files are read in place; they are not copied into the TAS or release ZIP.
 Both the normal save and Navigator's map-save paths are isolated while the TAS
 is active. Stopping returns to the main menu.
+
+To extend a saved run, load it in **Mods > Tas Studio**, then select
+**Continue editing**. Studio verifies the recorded inputs up to the end and
+opens the desktop editor in paused recording mode. Press **F6** or your
+configured pause key to start recording new inputs. The movie folder holds a
+`-before-branch.tas.json` copy of the loaded run.
 
 The in-game settings and desktop window titles show the map Navigator actually
 loaded. A map change invalidates the checkpoint-map geometry; it refreshes
@@ -56,13 +62,22 @@ Use the existing Bruteforce and checkpoint-map windows. Their coordinates come
 from the loaded map and floating origin. Beam and Wave use exported live collider
 geometry and native game scripts at the TAS recording's FPS. The selected map
 is also rebuilt when preparing an earlier start frame or verifying a candidate.
-No custom-map assembly is required by the external worker for ordinary geometry.
+With RechargeLoader 2, the external worker is prepared from the matching
+original game assembly. The package checks the deployed and original assemblies
+and uses geometry and mechanic state captured from the running modded game.
 
-Navigator can add extra behaviours such as custom upgrade boxes, group switches,
-area switches and course-specific checkpoints. Their unsupported contact scripts
-are reported and stop affected search branches; they are not silently simulated
-as ordinary empty triggers. Manual recording/replay executes Navigator's real
-behaviours. A map's available mechanics determine which sections can be searched.
+Amplifier uses the game's spike script for kill zones. The worker also models
+ability, refill, respawn, launch and wind triggers and Amplifier boxes that sell
+dash, air jump, wall jump, block swap, omnidash or personal light. Captures track
+trigger use and purchase count and cooldown across saved search branches.
+Custom touch-operated zippers can use the native mover simulation when the map
+has no physics boxes and the zipper uses the default native movement and
+momentum rules.
+
+Physics boxes, extended zipper controls, trade signals, group switches and area
+transitions still need separate simulation and validation. Contact with an
+unsupported mechanic stops that search branch. Manual recording and playback
+execute Navigator's own mechanics.
 
 Rebuilt tile contacts can leave small differences between Unity's native Box2D
 and the external physics backend. For custom-map search-prefix reconstruction,

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using Igtap.Tas.Core.Search;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -50,11 +51,16 @@ namespace Igtap.Tas.Runtime
                     bool footstep = type == typeof(PlayerAnimationEventProxy) && method.Name == "RelayFootstep";
                     bool menuToggle = type == typeof(pauseMenuScript) && method.Name == "menuButtonPressed";
                     bool menuUpdate = type == typeof(pauseMenuScript) && method.Name == "Update";
-                    if (!tick && !iterator && !clock && !movement && !save && !load && !playerStart && !footstep && !menuToggle) continue;
+                    bool refill = type == typeof(JiggleDropScript) && method.Name == "onUse" &&
+                        method.GetParameters().Length == 2 && method.GetParameters()[0].ParameterType == typeof(Movement);
+                    bool platformContact = type == typeof(PlatformMover) && method.Name == "OnCollisionEnter2D";
+                    if (!tick && !iterator && !clock && !movement && !save && !load && !playerStart && !footstep && !menuToggle && !refill && !platformContact) continue;
                     var prefix = menuToggle ? nameof(AllowMenuButton) : save ? nameof(AllowSave) : load ? nameof(AllowLoad) : playerStart ? nameof(PreparePlayerStart) : footstep ? nameof(AllowAnimationEvent) : zoneIterator ? nameof(AllowZoneCoroutine) : iterator ? nameof(AllowCoroutine) : tick ? nameof(AllowTick) : null;
                     _harmony.Patch(method,
                         prefix: prefix == null ? null : new HarmonyMethod(typeof(GamePatches), prefix),
-                        postfix: zoneIterator ? new HarmonyMethod(typeof(GamePatches), nameof(ZoneCoroutineAdvanced)) : moverIterator ? new HarmonyMethod(typeof(GamePatches), nameof(MoverCoroutineAdvanced)) : playerStart ? new HarmonyMethod(typeof(GamePatches), nameof(PlayerStarted)) : movement && !method.IsStatic ? new HarmonyMethod(typeof(GamePatches), nameof(MovementCalled)) : null,
+                        postfix: refill ? new HarmonyMethod(typeof(GamePatches), nameof(RefillUsed)) :
+                            platformContact ? new HarmonyMethod(typeof(GamePatches), nameof(PlatformContact)) :
+                            zoneIterator ? new HarmonyMethod(typeof(GamePatches), nameof(ZoneCoroutineAdvanced)) : moverIterator ? new HarmonyMethod(typeof(GamePatches), nameof(MoverCoroutineAdvanced)) : playerStart ? new HarmonyMethod(typeof(GamePatches), nameof(PlayerStarted)) : movement && !method.IsStatic ? new HarmonyMethod(typeof(GamePatches), nameof(MovementCalled)) : null,
                         transpiler: zoneIterator ? new HarmonyMethod(typeof(GamePatches), nameof(RewriteZoneWaits)) : clock || movement ? new HarmonyMethod(typeof(GamePatches), nameof(RewriteCalls)) : null,
                         finalizer: menuUpdate ? new HarmonyMethod(typeof(GamePatches), nameof(MenuUpdateFinished)) : null);
                     PatchedMethods++;
@@ -62,6 +68,20 @@ namespace Igtap.Tas.Runtime
                 CustomMaps.Install(_harmony);
             }
             catch { Dispose(); throw; }
+        }
+
+        private static void RefillUsed(Movement __0)
+        {
+            var session = Session;
+            if (session?.Search?.Verifying == true && __0 == session.Adapter.Player)
+                session.Search.ObserveUpgradeUse(SearchUpgrades.RefillOrbs, "Refill orbs are disabled for this search.");
+        }
+
+        private static void PlatformContact(PlatformMover __instance, Collision2D __0)
+        {
+            var session = Session;
+            if (session?.Search?.Verifying == true && __0.gameObject == session.Adapter.Player.gameObject && SearchAbilityState.IsZipper(__instance))
+                session.Search.ObserveUpgradeUse(SearchUpgrades.Zippers, "Zippers are disabled for this search.");
         }
 
         private static bool AllowTick(object __instance, MethodBase __originalMethod)
@@ -73,7 +93,7 @@ namespace Igtap.Tas.Runtime
             // native Update position, including while game timeScale is zero.
             if (__instance is pauseMenuScript && __originalMethod.Name == "Update") _menuUpdate = true;
             if (__instance is Movement && __originalMethod.Name == "FixedUpdate")
-            { s.CountFixedTick(); if (s.Search?.Verifying == true) s.Search.ObserveResources(s.Adapter.SearchResources()); }
+            { s.CountFixedTick(); if (s.Search?.Verifying == true) s.Search.ObserveResources(); }
             return true;
         }
         private static Exception MenuUpdateFinished(Exception __exception) { _menuUpdate = false; return __exception; }
@@ -231,7 +251,7 @@ namespace Igtap.Tas.Runtime
         {
             if (!OwnsTimers(__instance)) return;
             Session.MovementTimers.NativeCalled(__instance, __originalMethod.Name);
-            if (Session.Search?.Verifying == true) Session.Search.ObserveResources(Session.Adapter.SearchResources());
+            if (Session.Search?.Verifying == true) Session.Search.ObserveResources();
         }
         private static void CancelMovement(MonoBehaviour target, string method)
         {

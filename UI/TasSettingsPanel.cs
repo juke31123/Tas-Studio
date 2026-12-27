@@ -25,7 +25,7 @@ namespace Igtap.Tas.UI
         private string _mapChoicesKey;
         private bool _startDropdownOpen;
         private double _nextMapScan;
-        private Button _toggle, _create, _load, _replay, _start, _desktop, _omni, _dashCount;
+        private Button _toggle, _create, _load, _replay, _continueEditing, _start, _desktop, _omni, _dashCount;
         private readonly GameObject[] _pages = new GameObject[4];
         private readonly Button[] _bindingButtons = new Button[Keybinds.Titles.Length];
         private TMP_Text _shortcutHelp, _bindingHelp;
@@ -63,7 +63,8 @@ namespace Igtap.Tas.UI
             _selected = Label(home, 0, 280, 750, 65, "");
             _create = Button(home, 0, 185, 500, "Create New Tas", () => ShowPage(1));
             _load = Button(home, 0, 125, 500, "Load Tas", () => { RefreshFiles(); ShowPage(2); });
-            _replay = Button(home, 0, 65, 500, "Start Replay", _launcher.Replay);
+            _replay = Button(home, -130, 65, 240, "Start Replay", _launcher.Replay);
+            _continueEditing = Button(home, 130, 65, 240, "Continue editing", _launcher.ContinueEditing);
             _desktop = Button(home, 0, -20, 500, "Open desktop editing windows (F5)", openDesktop);
             Button(home, 0, -80, 500, "Keybinds", () => ShowPage(3));
             _toggle = Button(home, 0, -140, 500, "", toggle);
@@ -272,7 +273,7 @@ namespace Igtap.Tas.UI
             _selected.text = "Selected: " + _session.FileName + "  |  " + _session.Movie.Frames.Count + " frames\nLoaded: "+_session.Adapter.LoadedMapLabel;
             _create.interactable = _load.interactable = _start.interactable = _launcher.CanLaunch;
             _start.interactable &= _hasFrameRates;
-            _replay.interactable = _launcher.CanLaunch && _session.Movie.Frames.Count > 0;
+            _replay.interactable = _continueEditing.interactable = _launcher.CanLaunch && _session.Movie.Frames.Count > 0;
             _desktop.interactable = _enabled();
             _omni.interactable = _dashCount.interactable = _setup.Dash;
             _vmanSeconds.interactable=_setup.VmanMode==1;

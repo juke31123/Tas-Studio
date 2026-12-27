@@ -25,6 +25,7 @@ namespace Igtap.Tas.Runtime
             job.HalfWidth=bounds.extents.x; job.HalfHeight=bounds.extents.y; job.OffsetX=bounds.center.x-body.position.x; job.OffsetY=bounds.center.y-body.position.y;
             job.Parameters=parameters; job.MaxDashes=player.maxAirDashes; job.MaxAirJumps=player.maxAirJumps;
             job.WallJumpUnlocked=player.wallJumpUnlocked; job.OmniDashUnlocked=player.omniDashUnlocked;
+            job.StartingUnlocks=SearchAbilityState.Unlocks(player);
             job.Coverage=new[] {"Experimental game-code host. The native prefix is verified before search.",
                 "Unexported geometry activation and unvalidated mechanic contacts stop branches. Native candidate verification is mandatory."};
         }
@@ -58,6 +59,7 @@ namespace Igtap.Tas.Runtime
             if (!mapOnly && job.Start.Scale != 1) throw new NotSupportedException("The initial external simulator requires normal game timeScale at the start frame.");
             job.Parameters = parameters; job.MaxDashes = player.maxAirDashes; job.MaxAirJumps = player.maxAirJumps;
             job.WallJumpUnlocked = player.wallJumpUnlocked; job.OmniDashUnlocked = player.omniDashUnlocked;
+            if (!mapOnly) job.StartingUnlocks = SearchAbilityState.Unlocks(player);
             var shapes = new List<SearchBody>();
             foreach (var collider in UnityEngine.Object.FindObjectsByType<Collider2D>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {

@@ -8,6 +8,22 @@ Passing an inactive or unaffordable box no longer rejects the route. Other
 unsupported purchases still reject the candidate before granting or spending.
 See [upgrade-box coverage](UPGRADE-BOXES.md).
 
+## Ability controls
+
+The Bruteforce window shows unlocks and dash and air-jump capacity at the
+selected start frame. If that frame differs from the current TAS cursor, the
+game reconstructs it when you start the search.
+
+The **Allowed abilities** checkboxes include Omni dash, Block swap, Refill
+orbs, and Zippers alongside the basic movement controls. Set initial unlocks
+in **Create New Tas** or earn them in the recorded prefix. Checked abilities
+can also be earned during the search. Unchecking Omni dash excludes vertical
+and diagonal dashes. If dashing swaps blocks in the level, unchecking Block
+swap excludes that dash. Refill orbs refers to the native map objects, and
+the Zippers checkbox controls new zipper contacts within the searched section.
+Player light is shown as an unlock. Teleporter contacts remain outside
+the supported search mechanics.
+
 ## Numbered checkpoints
 
 Open **Checkpoint map...** in the Bruteforce window while paused. **Refresh map**
@@ -207,6 +223,22 @@ workers. Progress reports the scheduling mode, completed tasks and stolen tasks.
 Wave already uses its upstream multithreaded solver; this checkbox affects Beam.
 More workers can spend more time rebuilding histories and initializing worlds.
 Start with two; compare on the section before increasing the count.
+
+**GPU Assist (Beam)** is optional and off by default. It uses the GPU's OpenCL
+driver to screen batches of short input chains with a simplified movement
+model. Beam runs the shortlisted inputs through its existing CPU simulator
+at the recording's FPS. The usual CPU expansion and route refinement also run,
+and in-game verification is still required. The screening model approximates
+run, jump, wall jump and dash movement. Terrain, triggers and moving objects are
+handled during the CPU checks.
+
+Opening Bruteforce runs a short compatibility check in the background. The
+checkbox stays disabled until the worker has compiled and run the actual Beam
+kernel on an OpenCL GPU. The status shows the compatible GPU or the reason the
+check failed. The portable check works before the simulator's first-use setup.
+During search, the status also shows how many chains the GPU screened and how
+many went to the CPU. Beam can continue on the CPU if the graphics driver fails
+after a successful check.
 
 Developers can compare affinity/stealing without starting the game:
 
