@@ -25,7 +25,7 @@ a PU. The historical display cache is session-only; saved files contain only act
 timing observations, so unexecuted edited rows can have unknown timing after reload. The
 player stats show an inclusive countdown to the next PU (1 = next frame).
 
-Create a run from **Mods > Tas Studio**; Studio and Frame Editor open after loading completes. **F5** reopens both windows. Their UI runs inside IGTAP. The optional Bruteforce window launches a separate hidden search worker; see [Bruteforce](BRUTEFORCE.md). Studio keeps run controls, savestates and player stats. Creation/loading/replay launch live in the game settings page.
+Create a run from **Mods > Tas Studio**; Studio and Frame Editor open after loading completes. **F5** reopens both windows. Their UI runs inside IGTAP. The optional Path finder window launches a separate hidden search worker; see [Path finder](PATH-FINDER.md). Studio keeps run controls, savestates and player stats. Creation/loading/replay launch live in the game settings page.
 
 ## Editing directly in the list
 

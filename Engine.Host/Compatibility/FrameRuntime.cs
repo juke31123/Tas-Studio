@@ -82,6 +82,7 @@ namespace IGTAP.EngineSim
                 _studioScheduler.ImportInvoke(Player, timer.GetProperty("method").GetString(), timer.GetProperty("seconds").GetDouble(), timer.GetProperty("fixed").GetBoolean());
         }
         public double StudioPhase => _studioPhase;
+        public int StudioHeldButtons => _studioInput.Held;
         public Action<int, string> StudioSample;
         public Action StudioAfterMovement;
         public void ConfigureStudioInterpolation(bool valid)

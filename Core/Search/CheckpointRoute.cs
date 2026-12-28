@@ -31,11 +31,13 @@ namespace Igtap.Tas.Core.Search
         }
         public SearchCheckpoint Next(int progress)=>_points[Math.Min(progress,Count-1)];
         public double DistanceToNext(SearchState state)=>state.Checkpoint==Count?0:Distance(state.Player.Position.X,state.Player.Position.Y,Next(state.Checkpoint));
+        public double DistanceToNext(int progress, MotionVector position) => progress >= Count ? 0 :
+            Math.Max(0, Distance(position.X, position.Y, Next(progress)) - Next(progress).Radius);
         public bool Finished(SearchState state)=>state.Checkpoint==Count && Distance(state.Player.Position.X,state.Player.Position.Y,_points[Count-1])<=_points[Count-1].Radius;
         public double Remaining(SearchState state)=>state.Checkpoint==Count?0:Math.Max(0,DistanceToNext(state)-Next(state.Checkpoint).Radius)+_remaining[state.Checkpoint];
         public int[] Progress(MotionVector[] path){var result=new int[path.Length];int progress=0;for(int i=0;i<path.Length;i++)result[i]=progress=Advance(progress,path[i]);return result;}
     }
-    internal sealed class RouteSearchSimulation : IBranchSearchSimulation
+    internal sealed class RouteSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation
     {
         private readonly ISearchSimulation _inner;
         private readonly CheckpointRoute _route;
@@ -45,6 +47,8 @@ namespace Igtap.Tas.Core.Search
         {_inner=inner;_route=route;_progress=route.Advance(0,inner.State.Player.Position);inner.State.Checkpoint=_progress;}
         public SearchState State=>_inner.State;
         public SearchCacheStatistics CacheStatistics=>(_inner as IBranchSearchSimulation)?.CacheStatistics??default;
+        public FrameInput[][] WallclipInputs(int framesRemaining) =>
+            (_inner as IWallclipSearchSimulation)?.WallclipInputs(framesRemaining) ?? Array.Empty<FrameInput[]>();
         public void Restore(SearchState state){int progress=state.Checkpoint;_inner.Restore(state);_progress=progress;State.Checkpoint=progress;}
         public bool Step(FrameInput input,SearchAbilities abilities,out string reason)
         {bool alive=_inner.Step(input,abilities,out reason);if(alive)_progress=_route.Advance(_progress,State.Player.Position);State.Checkpoint=_progress;return alive;}

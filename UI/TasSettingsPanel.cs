@@ -7,6 +7,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.InputSystem;
+using UnityEngine.EventSystems;
 
 namespace Igtap.Tas.UI
 {
@@ -21,6 +22,7 @@ namespace Igtap.Tas.UI
         private TMP_Text _status, _selected, _filePage;
         private TMP_InputField _name;
         private TMP_InputField _vmanSeconds;
+        private TMP_Text _vmanDurationLabel;
         private GameObject _startDropdown;
         private string _mapChoicesKey;
         private bool _startDropdownOpen;
@@ -40,6 +42,11 @@ namespace Igtap.Tas.UI
         private Canvas _canvas;
         private bool _hasFrameRates;
         private float _maximumScale;
+        private TasOptionHover _hovered;
+        private RectTransform _tooltip;
+        private TMP_Text _tooltipText;
+        private Vector2 _hoverPosition;
+        private double _showHelpAt;
 
         public void Build(GameObject panel, TasSession session, TasLauncher launcher, Func<string> toggleLabel,
             Action toggle, Action openDesktop, Func<bool> enabled)
@@ -60,15 +67,25 @@ namespace Igtap.Tas.UI
             }
             _status = Label(panel.transform, 0, -315, 770, 65, "");
             var home = _pages[0].transform;
-            _selected = Label(home, 0, 280, 750, 65, "");
-            _create = Button(home, 0, 185, 500, "Create New Tas", () => ShowPage(1));
-            _load = Button(home, 0, 125, 500, "Load Tas", () => { RefreshFiles(); ShowPage(2); });
-            _replay = Button(home, -130, 65, 240, "Start Replay", _launcher.Replay);
-            _continueEditing = Button(home, 130, 65, 240, "Continue editing", _launcher.ContinueEditing);
-            _desktop = Button(home, 0, -20, 500, "Open desktop editing windows (F5)", openDesktop);
-            Button(home, 0, -80, 500, "Keybinds", () => ShowPage(3));
-            _toggle = Button(home, 0, -140, 500, "", toggle);
-            _shortcutHelp = Label(home, 0, -230, 750, 85, "");
+            _selected = Label(home, 0, 282, 750, 65, "");
+            Label(home, -195, 207, 370, 35, "TAS files");
+            Label(home, 195, 207, 370, 35, "Use selected TAS");
+            _create = Button(home, -195, 158, 370, "Create New TAS", () => ShowPage(1),
+                "Choose a starting level or custom map, recording FPS, and starting abilities from the main menu.");
+            _load = Button(home, -195, 101, 370, "Load TAS", () => { RefreshFiles(); ShowPage(2); },
+                "Browse the saved TAS files in your Movies folder and select a run.");
+            _replay = Button(home, 195, 158, 370, "Start Replay", _launcher.Replay,
+                "Load the selected TAS's start and replay its inputs at the recorded frame rate.");
+            _continueEditing = Button(home, 195, 101, 370, "Continue editing", _launcher.ContinueEditing,
+                "Verify the selected TAS through its last frame, then open a paused recording you can extend.");
+            Label(home, 0, 14, 750, 35, "Studio tools");
+            _desktop = Button(home, -195, -34, 370, "Open desktop editors", openDesktop,
+                "Open the Controls and Frame Editor windows alongside the game.");
+            Button(home, 195, -34, 370, "Keybinds", () => ShowPage(3),
+                "Change shortcuts for recording, playback, stepping, and opening desktop tools.");
+            _toggle = Button(home, 0, -123, 370, "", toggle,
+                "Toggle Tas Studio. You can turn it back on here in the Mods menu.");
+            _shortcutHelp = Label(home, 0, -215, 750, 72, "");
 
             var keys = _pages[3].transform;
             Label(keys, 0, 290, 750, 40, "Tas Studio keybinds");
@@ -76,52 +93,63 @@ namespace Igtap.Tas.UI
             {
                 int action = i;
                 Label(keys, -150, 220 - i * 50, 420, 42, Keybinds.Titles[i]);
-                _bindingButtons[i] = Button(keys, 235, 220 - i * 50, 220, "", () => { _capture = action; });
+                _bindingButtons[i] = Button(keys, 235, 220 - i * 50, 220, "", () => { _capture = action; },
+                    "Change the shortcut for " + Keybinds.Titles[i] + ". Press Escape to cancel or Delete to clear the binding.");
             }
             _bindingHelp = Label(keys, 0, -155, 750, 80, "");
-            Button(keys, -195, -235, 370, "Restore defaults", () => { _capture = -1; _session.SaveBindings(new Keybinds()); });
+            Button(keys, -195, -235, 370, "Restore defaults", () => { _capture = -1; _session.SaveBindings(new Keybinds()); },
+                "Reset all Tas Studio shortcuts to their default keys and save the changes.");
             Button(keys, 195, -235, 370, "Back", () => ShowPage(0));
 
             var create = _pages[1].transform;
-            Label(create, -280, 300, 180, 36, "Tas name");
-            _name = PanelWidgets.CreateInputField(create, _font, new Vector2(80, 300), new Vector2(520, 38), "my-run");
+            Label(create, 0, 324, 750, 36, "New TAS");
+            Label(create, -280, 270, 180, 36, "TAS name");
+            _name = PanelWidgets.CreateInputField(create, _font, new Vector2(80, 270), new Vector2(520, 38), "my-run");
             _name.text = session.FileName; _name.characterLimit = 60; PauseMenuHelper.IgnoreLayout(_name.gameObject);
-            Label(create, -280, 240, 180, 36, "Start position");
-            Choice(create, -195, 170, "Wall jump", () => _setup.WallJump, v => _setup.WallJump = v);
-            Choice(create, 195, 170, "Extra air jump (max 1)", () => _setup.DoubleJump, v => _setup.DoubleJump = v);
-            Choice(create, -195, 115, "Dash", () => _setup.Dash, v => _setup.Dash = v);
-            _omni = Choice(create, 195, 115, "Omnidirectional dash", () => _setup.OmniDash, v => _setup.OmniDash = v);
-            _dashCount = Button(create, -195, 60, 370, "Air dashes: 1 (max 2)", () => {
+            Help(_name.gameObject, "Filename for the new TAS. You can rename it later from the desktop Controls window.");
+            Label(create, -280, 218, 180, 36, "Start position");
+            Label(create, -195, 71, 370, 30, "Movement abilities");
+            Label(create, 195, 71, 370, 30, "Map and character upgrades");
+            Choice(create, -195, 28, "Wall jump", () => _setup.WallJump, v => _setup.WallJump = v, "Start with the ability to jump off walls.");
+            Choice(create, -195, -17, "Extra air jump", () => _setup.DoubleJump, v => _setup.DoubleJump = v, "Start with one extra jump you can use while airborne.");
+            Choice(create, -195, -62, "Dash", () => _setup.Dash, v => _setup.Dash = v, "Unlock dash at the start of this TAS. This also makes the dash count and Omni dash options available.");
+            _omni = Choice(create, -195, -107, "Omnidirectional dash", () => _setup.OmniDash, v => _setup.OmniDash = v, "Allow vertical and diagonal dashes. Requires Dash.");
+            _dashCount = Button(create, -195, -152, 370, "Air dashes: 1 of 2", () => {
                 _setup.AirDashes = _setup.AirDashes == 1 ? 2 : 1;
-                PauseMenuHelper.SetButtonLabel(_dashCount.gameObject, "Air dashes: " + _setup.AirDashes + " (max 2)");
-            });
-            Choice(create, 195, 60, "Block swap", () => _setup.BlockSwap, v => _setup.BlockSwap = v);
-            Choice(create, -195, 5, "Player light", () => _setup.Light, v => _setup.Light = v);
-            Choice(create, 195, 5, "Dash + air-jump orbs", () => _setup.RefillOrbs, v => _setup.RefillOrbs = v);
-            Choice(create, -195, -50, "Zippers", () => _setup.Zippers, v => _setup.Zippers = v);
+                PauseMenuHelper.SetButtonLabel(_dashCount.gameObject, "Air dashes: " + _setup.AirDashes + " of 2");
+            }, "Click to switch between one and two air dashes. Requires Dash.");
+            Choice(create, 195, 28, "Block swap", () => _setup.BlockSwap, v => _setup.BlockSwap = v, "Enable dashes to swap which set of colored blocks is solid.");
+            Choice(create, 195, -17, "Dash + air-jump refill orbs", () => _setup.RefillOrbs, v => _setup.RefillOrbs = v,
+                "Activate refill orbs on the map. Touch one to refill its matching dash or extra air jump.");
+            Choice(create, 195, -62, "Zipper platforms", () => _setup.Zippers, v => _setup.Zippers = v, "Activate moving zipper platforms that start when the player touches them.");
+            Choice(create, 195, -107, "Player light", () => _setup.Light, v => _setup.Light = v, "Give the player a light at the start of the TAS.");
             var rates = GameFrameRates.Available();
             _hasFrameRates = rates.Length > 0;
             int selectedRate = Array.IndexOf(rates, Application.targetFrameRate);
             if (selectedRate < 0) selectedRate = 0;
             if (_hasFrameRates) _setup.FrameRate = rates[selectedRate];
-            Label(create,-290,-105,140,36,"Run mode");
-            PanelWidgets.CreateDropdown(create,_font,new Vector2(-60,-105),new Vector2(280,36),new[]{"Normal","Timed VMAN","VMAN practice"},0,value=>_setup.VmanMode=value);
-            Label(create,170,-105,110,36,"Seconds");
-            _vmanSeconds=PanelWidgets.CreateInputField(create,_font,new Vector2(290,-105),new Vector2(150,36),"60");_vmanSeconds.text="60";_vmanSeconds.characterLimit=5;PauseMenuHelper.IgnoreLayout(_vmanSeconds.gameObject);
-            Label(create, 0, -165, 760, 55, "Custom maps use the selected abilities and main spawn.\nLevels 11-15 are overgrown. Saved progress is preserved.");
-            _start = Button(create, -195, -225, 370, "Start Tas", () => {
+            Label(create,-307,164,145,36,"Run mode");
+            _vmanDurationLabel = Label(create, -287, 117, 175, 36, "VMAN duration");
+            _vmanSeconds = PanelWidgets.CreateInputField(create, _font, new Vector2(-101, 117), new Vector2(165, 36), "Seconds");
+            _vmanSeconds.text = "60"; _vmanSeconds.characterLimit = 5; PauseMenuHelper.IgnoreLayout(_vmanSeconds.gameObject);
+            Help(_vmanSeconds.gameObject, "Duration of the timed VMAN run, in whole seconds.");
+            Label(create, 98, 164, 170, 36, "Recording FPS");
+            _start = Button(create, -195, -231, 370, "Start TAS", () => {
                 var setup = _setup.Clone(); if (!setup.Dash) setup.OmniDash = false;
                 if(setup.VmanMode==1){if(!int.TryParse(_vmanSeconds.text,out setup.VmanSeconds))throw new InvalidOperationException("Enter a VMAN duration in whole seconds.");}
                 _launcher.Create(_name.text, setup);
-            });
-            Button(create, 195, -225, 370, "Back", () => ShowPage(0));
-            // Create the dropdown last so its expanded list draws above the ability controls.
-            RefreshStartSelection();
-            Label(create, 85, -50, 120, 36, "FPS / 50 PUs");
+            }, "Load the selected start and open the desktop editors in paused recording mode. Your game saves are preserved.");
+            Button(create, 195, -231, 370, "Back", () => ShowPage(0));
+            // Draw dropdowns above the ability and upgrade controls.
+            Help(Dropdown(create, new Vector2(-112, 164), new Vector2(250, 36),
+                new[] {"Normal", "Timed VMAN", "VMAN practice"}, 0, value => { _setup.VmanMode = value; RefreshState(); }),
+                "Choose normal play, a timed VMAN run, or VMAN practice mode.");
             if (_hasFrameRates)
-                PanelWidgets.CreateDropdown(create, _font, new Vector2(270, -50), new Vector2(200, 38),
-                    Array.ConvertAll(rates, fps => fps.ToString()), selectedRate, value => _setup.FrameRate = rates[value]);
-            else Label(create, 255, -50, 240, 36, "Game FPS options unavailable");
+                Help(Dropdown(create, new Vector2(276, 164), new Vector2(190, 36),
+                    Array.ConvertAll(rates, fps => fps.ToString()), selectedRate, value => _setup.FrameRate = rates[value]),
+                    "Choose the input frame rate for recording and replay. Physics updates still run at 50 Hz.");
+            else Label(create, 276, 164, 190, 36, "FPS unavailable");
+            RefreshStartSelection();
 
             var files = _pages[2].transform;
             _filePage = Label(files, 0, 290, 740, 40, "");
@@ -131,12 +159,13 @@ namespace Igtap.Tas.UI
                 _fileButtons[i] = Button(files, 0, 220 - i * 65, 750, "", () => {
                     int index = _fileOffset + slot;
                     if (index < _files.Count) { _launcher.Load(_files[index].Name); ShowPage(0); }
-                });
+                }, "Select this saved TAS. Then choose Start Replay or Continue editing from the previous page.");
             }
-            Button(files, -260, -135, 230, "Previous", () => { _fileOffset = Math.Max(0, _fileOffset - 5); RefreshFileRows(); });
-            Button(files, 0, -135, 230, "Refresh", RefreshFiles);
-            Button(files, 260, -135, 230, "Next", () => { if (_fileOffset + 5 < _files.Count) _fileOffset += 5; RefreshFileRows(); });
+            Button(files, -260, -135, 230, "Previous", () => { _fileOffset = Math.Max(0, _fileOffset - 5); RefreshFileRows(); }, "Show the previous page of saved TAS files.");
+            Button(files, 0, -135, 230, "Refresh", RefreshFiles, "Scan the Movies folder again for saved TAS files.");
+            Button(files, 260, -135, 230, "Next", () => { if (_fileOffset + 5 < _files.Count) _fileOffset += 5; RefreshFileRows(); }, "Show the next page of saved TAS files.");
             Button(files, 0, -225, 500, "Back", () => ShowPage(0));
+            BuildTooltip(panel.transform);
             ShowPage(0); RefreshState(); panel.SetActive(false);
         }
         private TMP_Text Label(Transform parent, float x, float y, float width, float height, string text)
@@ -146,7 +175,7 @@ namespace Igtap.Tas.UI
             label.fontSizeMin = 12; label.fontSizeMax = 17; label.overflowMode = TextOverflowModes.Ellipsis;
             PauseMenuHelper.IgnoreLayout(label.gameObject); return label;
         }
-        private Button Button(Transform parent, float x, float y, float width, string label, Action action)
+        private Button Button(Transform parent, float x, float y, float width, string label, Action action, string help = null)
         {
             var go = PanelWidgets.CreateButton(parent, _font, "Tas_" + label, new Vector2(x, y), new Vector2(width, 42), label, 18);
             PauseMenuHelper.IgnoreLayout(go);
@@ -156,20 +185,111 @@ namespace Igtap.Tas.UI
                 text.enableAutoSizing = true; text.fontSizeMin = 12; text.fontSizeMax = 18;
                 text.textWrappingMode = TextWrappingModes.NoWrap; text.overflowMode = TextOverflowModes.Ellipsis;
             }
+            if (help != null) Help(go, help);
             var button = go.GetComponent<Button>(); button.onClick.AddListener(() => {
                 try { _error = ""; action(); } catch (Exception e) { _error = e.Message; }
                 RefreshState();
             }); return button;
         }
-        private Button Choice(Transform parent, float x, float y, string title, Func<bool> get, Action<bool> set)
+        private Button Choice(Transform parent, float x, float y, string title, Func<bool> get, Action<bool> set, string help)
         {
             Button button = null;
             string Text() => (get() ? "[X] " : "[ ] ") + title;
-            button = Button(parent, x, y, 370, Text(), () => { set(!get()); PauseMenuHelper.SetButtonLabel(button.gameObject, Text()); });
+            button = Button(parent, x, y, 370, Text(), () => { set(!get()); PauseMenuHelper.SetButtonLabel(button.gameObject, Text()); }, help);
             return button;
         }
+        private void Help(GameObject control, string text) => control.AddComponent<TasOptionHover>().Bind(this, text);
+
+        private GameObject Dropdown(Transform parent, Vector2 position, Vector2 size, string[] choices, int selected,
+            Action<int> changed, Action<bool> opened = null)
+        {
+            TMP_Text[] rows = Array.Empty<TMP_Text>();
+            var control = PanelWidgets.CreateDropdown(parent, _font, position, size, choices, selected, changed, open =>
+            {
+                if (open)
+                    foreach (var label in rows)
+                    {
+                        // Recharge rows are shorter than their headers. With the
+                        // game's font, TMP can ellipsize away the entire line.
+                        label.ForceMeshUpdate();
+                        if (label.textInfo.characterCount == 0)
+                        {
+                            label.overflowMode = TextOverflowModes.Truncate;
+                            label.ForceMeshUpdate();
+                        }
+                    }
+                opened?.Invoke(open);
+            });
+            var list = control.transform.Find("List");
+            if (list != null)
+            {
+                var labels = new List<TMP_Text>();
+                foreach (var button in list.GetComponentsInChildren<Button>(true))
+                {
+                    var label = button.GetComponentInChildren<TMP_Text>(true);
+                    if (label == null) continue;
+                    label.enableAutoSizing = true;
+                    label.fontSizeMin = 8;
+                    label.fontSizeMax = 15;
+                    label.textWrappingMode = TextWrappingModes.NoWrap;
+                    labels.Add(label);
+                }
+                rows = labels.ToArray();
+            }
+            return control;
+        }
+
+        private void BuildTooltip(Transform parent)
+        {
+            var bubble = new GameObject("TasOptionTooltip", typeof(RectTransform), typeof(Image));
+            bubble.transform.SetParent(parent, false);
+            PauseMenuHelper.IgnoreLayout(bubble);
+            _tooltip = (RectTransform)bubble.transform;
+            _tooltip.anchorMin = _tooltip.anchorMax = new Vector2(.5f, .5f);
+            _tooltip.sizeDelta = new Vector2(460, 78);
+            var image = bubble.GetComponent<Image>();
+            image.color = new Color32(22, 27, 35, 250); image.raycastTarget = false;
+            _tooltipText = Label(bubble.transform, 0, 0, 430, 64, "");
+            _tooltipText.raycastTarget = false;
+            _tooltipText.alignment = TextAlignmentOptions.MidlineLeft;
+            bubble.SetActive(false);
+        }
+
+        internal void BeginHover(TasOptionHover option, PointerEventData pointer)
+        {
+            if (_tooltip == null || !RectTransformUtility.ScreenPointToLocalPointInRectangle(_panel, pointer.position, pointer.enterEventCamera, out _hoverPosition)) return;
+            ClearHover();
+            _hovered = option;
+            _showHelpAt = Time.realtimeSinceStartupAsDouble + .45;
+        }
+
+        internal void EndHover(TasOptionHover option)
+        {
+            if (_hovered == option) ClearHover();
+        }
+
+        private void ClearHover()
+        {
+            _hovered = null;
+            if (_tooltip != null) _tooltip.gameObject.SetActive(false);
+        }
+
+        private void UpdateTooltip()
+        {
+            if (_hovered == null || _tooltip.gameObject.activeSelf || Time.realtimeSinceStartupAsDouble < _showHelpAt) return;
+            var bounds = _panel.rect;
+            Vector2 half = _tooltip.sizeDelta * .5f;
+            float left = Mathf.Clamp(_hoverPosition.x + 14, bounds.xMin + 8, bounds.xMax - 2 * half.x - 8);
+            float y = _hoverPosition.y - half.y - 20;
+            if (y - half.y < bounds.yMin + 8) y = _hoverPosition.y + half.y + 20;
+            _tooltip.anchoredPosition = new Vector2(left + half.x, Mathf.Clamp(y, bounds.yMin + half.y + 8, bounds.yMax - half.y - 8));
+            _tooltipText.text = _hovered.Text;
+            _tooltip.SetAsLastSibling();
+            _tooltip.gameObject.SetActive(true);
+        }
+
         private void OnEnable() { if (_session != null) { _session.SuppressHotkeys = true; ShowPage(0); RefreshState(); } }
-        private void OnDisable() { _capture = -1; if (_session != null) _session.SuppressHotkeys = false; }
+        private void OnDisable() { _capture = -1; ClearHover(); if (_session != null) _session.SuppressHotkeys = false; }
         private void LateUpdate()
         {
             if (_panel == null || _canvas == null || !(_panel.parent is RectTransform parent)) return;
@@ -198,6 +318,7 @@ namespace Igtap.Tas.UI
         }
         private void Update()
         {
+            UpdateTooltip();
             if (_session != null) _session.SuppressHotkeys = true;
             CaptureBinding();
             if (_session == null || Time.realtimeSinceStartupAsDouble < _nextRefresh) return;
@@ -206,7 +327,7 @@ namespace Igtap.Tas.UI
             {_nextMapScan=Time.realtimeSinceStartupAsDouble+1;RefreshStartSelection();}
         }
         private void ShowPage(int page)
-        { _capture = -1;if(page==1)RefreshStartSelection(true); for (int i = 0; i < _pages.Length; i++) _pages[i].SetActive(i == page); }
+        { _capture = -1; ClearHover(); if(page==1)RefreshStartSelection(true); for (int i = 0; i < _pages.Length; i++) _pages[i].SetActive(i == page); }
         private void RefreshStartSelection(bool force=false)
         {
             var maps=CustomMaps.Available();
@@ -219,10 +340,11 @@ namespace Igtap.Tas.UI
             int selected=_setup.Course;
             for(int i=0;i<maps.Length;i++){starts[_setup.CourseCount+1+i]="Custom: "+maps[i].Name;if(maps[i].Id==_setup.CustomMapId)selected=_setup.CourseCount+1+i;}
             if(_setup.IsCustomMap&&selected<=_setup.CourseCount){_setup.CustomMapId=_setup.CustomMapName=_setup.CustomMapHash="";_setup.Course=0;selected=0;}
-            _startDropdown=PanelWidgets.CreateDropdown(_pages[1].transform,_font,new Vector2(80,240),new Vector2(520,38),starts,selected,value=>{
+            _startDropdown=Dropdown(_pages[1].transform,new Vector2(80,218),new Vector2(520,38),starts,selected,value=>{
                 bool custom=value>_setup.CourseCount;_setup.Course=custom?0:value;
                 _setup.CustomMapId=custom?maps[value-_setup.CourseCount-1].Id:"";_setup.CustomMapName=custom?maps[value-_setup.CourseCount-1].Name:"";_setup.CustomMapHash="";
             },open=>_startDropdownOpen=open);
+            Help(_startDropdown, "Choose New game, a level, or an installed custom map. Levels 11–15 use overgrown layouts. Custom maps use their main spawn.");
         }
         private void CaptureBinding()
         {
@@ -262,10 +384,10 @@ namespace Igtap.Tas.UI
         {
             if (_status == null || _toggle == null) return;
             var bindings = _session.Bindings;
-            PauseMenuHelper.SetButtonLabel(_desktop.gameObject, "Open desktop editing windows (" + bindings.Label(TasShortcut.Editors) + ")");
-            _shortcutHelp.text = "Create, load and replay from the main menu.\nRecording opens desktop editors after loading.\n" +
-                bindings.Label(TasShortcut.Pause) + " pause/resume | " + bindings.Label(TasShortcut.Step) + " step | " + bindings.Label(TasShortcut.Stop) + " stop\n" +
-                bindings.Label(TasShortcut.Savestates) + " savestates | " + bindings.Label(TasShortcut.Stats) + " player stats | " + bindings.Label(TasShortcut.StepPu) + " step PU";
+            PauseMenuHelper.SetButtonLabel(_desktop.gameObject, "Desktop editors (" + bindings.Label(TasShortcut.Editors) + ")");
+            _shortcutHelp.text = "Create, load, or replay a TAS from the main menu.\n" +
+                bindings.Label(TasShortcut.Pause) + " pause / resume  ·  " + bindings.Label(TasShortcut.Step) + " step frame  ·  " +
+                bindings.Label(TasShortcut.StepPu) + " step physics";
             for (int i = 0; i < _bindingButtons.Length; i++)
                 PauseMenuHelper.SetButtonLabel(_bindingButtons[i].gameObject, _capture == i ? "Press a key..." : bindings.Label((TasShortcut)i));
             _bindingHelp.text = _capture >= 0 ? "Press F1-F12, A-Z or 0-9. Escape cancels; Delete clears.\n" + Keybinds.Titles[_capture] :
@@ -276,11 +398,24 @@ namespace Igtap.Tas.UI
             _replay.interactable = _continueEditing.interactable = _launcher.CanLaunch && _session.Movie.Frames.Count > 0;
             _desktop.interactable = _enabled();
             _omni.interactable = _dashCount.interactable = _setup.Dash;
-            _vmanSeconds.interactable=_setup.VmanMode==1;
+            bool timed = _setup.VmanMode == 1;
+            _vmanSeconds.interactable = timed;
+            _vmanSeconds.gameObject.SetActive(timed);
+            _vmanDurationLabel.gameObject.SetActive(timed);
             if (!_setup.Dash) { _setup.OmniDash = false; PauseMenuHelper.SetButtonLabel(_omni.gameObject, "[ ] Omnidirectional dash"); }
             foreach (var button in _fileButtons) if (button != null) button.interactable = _launcher.CanLaunch;
             PauseMenuHelper.SetButtonLabel(_toggle.gameObject, _toggleLabel());
             _status.text = _error.Length > 0 ? _error : _session.KeybindError.Length > 0 ? _session.KeybindError : _launcher.Error.Length > 0 ? _launcher.Error : _session.Status;
         }
+    }
+
+    internal sealed class TasOptionHover : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+    {
+        private TasSettingsPanel _panel;
+        internal string Text { get; private set; }
+        internal void Bind(TasSettingsPanel panel, string text) { _panel = panel; Text = text; }
+        public void OnPointerEnter(PointerEventData pointer) { if (_panel != null) _panel.BeginHover(this, pointer); }
+        public void OnPointerExit(PointerEventData pointer) { if (_panel != null) _panel.EndHover(this); }
+        private void OnDisable() { if (_panel != null) _panel.EndHover(this); }
     }
 }

@@ -12,7 +12,7 @@ using Igtap.Tas.Core.Simulation;
 using Igtap.Tas.Runtime;
 using UnityEngine;
 
-internal sealed class EngineSearchSimulation : IBranchSearchSimulation
+internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation
 {
     // Nodes shared by a beam contain immutable input history, not another
     // worker's engine objects. Each worker reconstructs/caches its own states.
@@ -56,8 +56,128 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation
     private bool _observing;
     private string _policyFailure;
     private int _beforeOrbDashes, _beforeOrbJumps;
+    private static readonly FieldInfo GroundLayers = Field("groundRaycastLayer");
     public SearchState State { get; private set; }
     internal Simulation Native => _simulation;
+
+    public FrameInput[][] WallclipInputs(int framesRemaining)
+    {
+        var player = _simulation.Player;
+        float scale = UnityEngine.Time.timeScale;
+        if (framesRemaining < 2 || player.dashActive || (int)player.cutsceneMode != 0 ||
+            scale <= 0 || (bool)_dead.GetValue(player)) return Array.Empty<FrameInput[]>();
+
+        var layers = ((LayerMask)GroundLayers.GetValue(player)).value;
+        Vector2 position = player.transform.position;
+        bool launch = player.onGround;
+        bool heldJump = (_simulation.StudioHeldButtons & (int)(Buttons.Jump | Buttons.Jump2)) != 0;
+        bool preserveAscent = heldJump || (!launch && (bool)JumpCut.GetValue(player));
+        float upwardSpeed = launch ? player.jumpForce : Math.Max(0, player.Velocity.y);
+        float gravity = Math.Max(1f, player.gravity);
+        float apex = Math.Min(280f, upwardSpeed * upwardSpeed * FrameTiming.NativePuSeconds / (2 * gravity));
+        int lateTurn = (int)Math.Ceiling(Math.Max(0, upwardSpeed - 185f) / gravity);
+        double phase = _simulation.StudioPhase;
+        int fps = _job.Fps;
+        const float setupRange = 160f;
+        List<FrameInput[]> trials = null;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            float WallAt(float height, float range = setupRange)
+            {
+                var hit = _simulation.Physics.Raycast(position + new Vector2(0, height), new Vector2(side, 0), range, layers);
+                return hit.collider != null && !hit.collider.isTrigger && Math.Abs(hit.normal.x) >= .9f
+                    ? hit.distance : float.PositiveInfinity;
+            }
+            float gap = Math.Min(WallAt(-18f), WallAt(8f));
+            float progressPerPu = Math.Max(1f, Math.Max(side * player.Velocity.x, player.runSpeed * 6f) * FrameTiming.NativePuSeconds);
+            if (!launch && gap <= 28f)
+            {
+                trials ??= new List<FrameInput[]>();
+                trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.ForWall(side, player.facingRight, player.MoveAxis.y,
+                    fps, phase, scale, framesRemaining));
+            }
+
+            if (gap > 28f && apex > 45f && framesRemaining >= 8)
+            {
+                // Look back from across the obstruction. A face on the far
+                // side can be approached below an overhang and clipped from
+                // that side during the ascent.
+                var far = position + new Vector2(side * setupRange, apex);
+                var hit = _simulation.Physics.Raycast(far, new Vector2(-side, 0), setupRange, layers);
+                float alignment = setupRange - hit.distance + 23f;
+                if (hit.collider != null && !hit.collider.isTrigger && side * hit.normal.x >= .9f &&
+                    hit.distance > 23f && alignment > 24f)
+                {
+                    int travel = BrakeAtWall(alignment, side * player.Velocity.x, player.runSpeed * 10f,
+                        _job.Parameters.FramesToTopSpeed);
+                    if (travel <= 18)
+                    {
+                        trials ??= new List<FrameInput[]>();
+                        trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.CrossUnder(side, launch, preserveAscent,
+                            fps, phase, scale, travel, Math.Max(1, lateTurn), framesRemaining));
+                    }
+                }
+            }
+
+            // A wall above the player can be a viable jump target even when
+            // neither current-height ray hits. Probe within the jump's reach.
+            float setupGap = gap;
+            float height = 0;
+            if (float.IsPositiveInfinity(setupGap) && apex > 16 && framesRemaining >= 8)
+                for (int probe = 1; probe <= 3 && float.IsPositiveInfinity(setupGap); probe++)
+                {
+                    height = apex * probe / 3;
+                    setupGap = WallAt(height);
+                }
+            if (!float.IsPositiveInfinity(setupGap))
+            {
+                int travel = (int)Math.Ceiling(Math.Max(0, setupGap - 24f) / progressPerPu);
+                if (travel <= 18)
+                {
+                    // Time to rise from the current position to the detected face.
+                    float lift = Math.Max(0, height - 18f);
+                    float speedAtWall = (float)Math.Sqrt(Math.Max(0, upwardSpeed * upwardSpeed - 2 * gravity * lift / FrameTiming.NativePuSeconds));
+                    int rise = lift == 0 ? 0 : (int)Math.Ceiling(2 * lift / ((upwardSpeed + speedAtWall) * FrameTiming.NativePuSeconds));
+                    trials ??= new List<FrameInput[]>();
+                    trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.Setups(side, launch, preserveAscent,
+                        fps, phase, scale, travel, rise, lateTurn, framesRemaining));
+                }
+            }
+
+            if (launch) continue;
+            // Keep the existing near-apex timing variations for airborne approaches.
+            float approachGap = gap <= 100f ? gap : float.PositiveInfinity;
+            if (approachGap > 28f && upwardSpeed > 100 && framesRemaining >= 8)
+            {
+                float lift = Math.Min(72f, apex);
+                approachGap = Math.Min(approachGap, Math.Min(WallAt(lift * .55f, 100f), WallAt(lift, 100f)));
+            }
+            if (float.IsPositiveInfinity(approachGap)) continue;
+            int approachTravel = (int)Math.Ceiling(Math.Max(0, approachGap - 24f) / progressPerPu);
+            if (approachTravel <= 12 && lateTurn <= 16)
+            {
+                trials ??= new List<FrameInput[]>();
+                trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.Approach(side, player.facingRight, player.MoveAxis.y,
+                    preserveAscent, fps, phase, scale, approachTravel, lateTurn, framesRemaining));
+            }
+        }
+        return trials?.ToArray() ?? Array.Empty<FrameInput[]>();
+    }
+
+    private static int BrakeAtWall(float distance, float velocity, float speed, float framesToTopSpeed)
+    {
+        float acceleration = Math.Max(1, speed / Math.Max(1, framesToTopSpeed));
+        float estimate = 0;
+        for (int pu = 1; pu <= 18; pu++)
+        {
+            velocity = Math.Min(speed, velocity + acceleration * (velocity < -acceleration ? 2 : 1));
+            estimate += velocity * FrameTiming.NativePuSeconds;
+            int brakePus = Math.Max(0, (int)Math.Floor(velocity / acceleration) - 1);
+            float braking = brakePus * (velocity - acceleration * (brakePus + 1) / 2) * FrameTiming.NativePuSeconds;
+            if (estimate + braking >= distance - speed * FrameTiming.NativePuSeconds / 2) return pu;
+        }
+        return int.MaxValue;
+    }
     internal PlayerActionAvailability PreviewActions()
     {
         var p=_simulation.Player;

@@ -1,7 +1,7 @@
 # External simulation and section input search
 
 The current release target is the narrower
-[section bruteforce scope](SECTION-SEARCH-RELEASE.md). The broader ideas below
+[section Path finder scope](SECTION-SEARCH-RELEASE.md). The broader ideas below
 are background design options. Whole-run planning, suffix validation, mandatory
 input chains, via/avoid regions and new-glitch discovery are not release gates.
 
@@ -12,7 +12,7 @@ pipeline, finite chain enumeration, parallel exploratory search and native
 goal-verification/import loop now exist. The initial static-platform simulator is
 experimental. The planned retargeted-game host, full Unity/Box2D fidelity,
 complete world snapshots, broader mechanics and glitch support remain future work.
-See [current coverage](BRUTEFORCE.md).
+See [current coverage](PATH-FINDER.md).
 
 Development note: the local game-code host now supports both search strategies
 when explicitly registered, native-prefix validation and tested refill interactions.

@@ -33,7 +33,7 @@ and signed-zero axes are preserved bit for bit.
 The file retains per-frame hashes, state/PU timing and periodic world witnesses.
 Those observations can change while inputs stay held. On load, runs expand into
 the usual editable per-frame timeline, so playback, undo/redo, savestates and
-bruteforce consume the same logical frames as before.
+Path finder consume the same logical frames as before.
 
 ## What stays
 
@@ -92,7 +92,7 @@ Source/cache fingerprints stream the expanded logical data and sort dictionary
 keys ordinally. Compression output and dictionary iteration order are not hash
 inputs; movement hashes themselves are unchanged.
 
-Bruteforce's source/recovery movie copies use the same compact codec. Its detailed
+Path finder's source/recovery movie copies use the same compact codec. Its detailed
 native engine snapshots and validation traces retain their fields; those captures
 serve a different purpose from normal run files.
 

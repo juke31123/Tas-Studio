@@ -19,6 +19,8 @@ namespace Igtap.Tas.Core.Search
             internal long Id;
             internal double Score;
             internal double GoalScore=double.MaxValue,GoalDistance;
+            internal string BlockedBy;
+            internal bool PreviewOnly;
         }
         private sealed class Route
         {
@@ -26,13 +28,14 @@ namespace Igtap.Tas.Core.Search
             internal FrameInput[] Inputs;
             internal MotionVector[] Path;
             internal Node[] Nodes;
+            internal (int Start, int Length)[] Holds;
         }
         private sealed class Batch
         {
             internal readonly List<Node> Nodes = new List<Node>();
             internal readonly List<string> Reasons = new List<string>();
             internal long Frames, Pus, Evaluated, Unsupported;
-            internal long LookaheadFrames;
+            internal long LookaheadFrames, WallclipTrials;
         }
         private sealed class Candidate
         {
@@ -68,6 +71,7 @@ namespace Igtap.Tas.Core.Search
             private readonly List<Route> _plateaus = new List<Route>();
             private Archive _archive;
             private readonly CheckpointRoute _route;
+            private readonly GeometryGuide _guide;
             private BeamWorkers _workers;
             private Node _root;
             private Route _best;
@@ -80,6 +84,7 @@ namespace Igtap.Tas.Core.Search
                 _job = job; _options = job.Options; _cancel = cancel; _progress = progress; _factory = factory;
                 _gpu = gpu;
                 _route=new CheckpointRoute(_options);
+                _guide = job.Guide ?? GeometryGuide.Create(job, _route);
                 _actions = Actions(_options.Abilities).ToArray(); _random = new Random(_options.Seed);
                 _result = new SearchResult { JobId = job.Id, MovieHash = job.MovieHash, Simulator = job.Simulator, Algorithm = "beam",
                     Scheduling = _options.ExperimentalWorkStealing ? "experimental work stealing" : "affinity",
@@ -87,6 +92,7 @@ namespace Igtap.Tas.Core.Search
             }
             private bool Stop() => _cancel?.Invoke() == true || _clock.Elapsed.TotalSeconds >= _options.Seconds;
             private bool AtGoal(SearchState state) => state.Checkpoint==_route.Count;
+            private bool ExtendingArrivals => _job.CollectArrivals || _job.Objective?.HasLookahead == true;
             internal SearchResult Run()
             {
                 _root = new Node { State = _job.Start.Copy(), Owner = 0 };
@@ -104,7 +110,7 @@ namespace Igtap.Tas.Core.Search
                         if (worker.Index == 0) _root.State = sim.State.Copy();
                         (sim as IBranchSearchSimulation)?.CaptureBranch();
                     });
-                    _root.Score = Score(_job, _root.State, 0,_route); _archive.Offer(_root);
+                    _root.Score = Score(_root.State, 0,_route,_guide); _archive.Offer(_root);
                     if (!Stop() && _job.SeedInputs.Length > 0)
                     {
                         var seed = FilterSeed(_job.SeedInputs.Take(_options.FrameLimit).ToArray(), _options.Abilities);
@@ -116,8 +122,9 @@ namespace Igtap.Tas.Core.Search
                     if (_best != null && !Stop()) Refine();
                     while (!Stop())
                     {
-                        int limit = _job.Objective?.HasLookahead==true?_options.FrameLimit+1:_best?.Inputs.Length ?? _options.FrameLimit + 1;
-                        var parents = _archive.Select(Math.Min(_options.BeamWidth, Math.Max(4, _options.Workers * 8)), _round, limit);
+                        int limit = ExtendingArrivals ? _options.FrameLimit + 1 : _best?.Inputs.Length ?? _options.FrameLimit + 1;
+                        int parentBudget = _best == null ? _options.Workers * 8 : _options.Workers * 2;
+                        var parents = _archive.Select(Math.Min(_options.BeamWidth, Math.Max(4, parentBudget)), _round, limit, _best != null);
                         if (parents.Count == 0)
                         {
                             // An exhausted frontier or a local minimum is not
@@ -132,7 +139,8 @@ namespace Igtap.Tas.Core.Search
                         Expand(parents);
                         if (_gpu != null && _round % 3 == 0 && !Stop()) ExploreGpu(parents);
                         _round++;
-                        if (_best != null && !Stop() && (_round % 2 == 0 || _archive.Pending == 0)) Refine();
+                        if (_best != null && !Stop()) Refine();
+                        if (_round % 4 == 0 && !Stop()) Explore();
                         Publish(false);
                     }
                 }
@@ -176,11 +184,19 @@ namespace Igtap.Tas.Core.Search
             {
                 if (batch == null) return;
                 _frames += batch.Frames; _pus += batch.Pus; _result.Evaluated += batch.Evaluated; _result.Unsupported += batch.Unsupported;
+                _result.WallclipTrials += batch.WallclipTrials;
                 _result.LookaheadSimulatedFrames+=batch.LookaheadFrames;
                 foreach (string reason in batch.Reasons) if (_reasons.Count < 8 && !_reasons.Contains(reason)) _reasons.Add(reason);
                 foreach (var node in batch.Nodes)
                 {
-                    node.Id = ++_nextId; node.Score = Score(_job, node.State, node.Depth,_route);
+                    int reached = node.State.Checkpoint;
+                    double distance = _route.DistanceToNext(reached, node.State.Player.Position);
+                    double rank = node.GoalScore == double.MaxValue ? node.Depth : node.GoalScore;
+                    if (_job.Routes?.MayKeep(reached, distance, node.Depth, rank) == true)
+                        _job.Routes.Offer(reached, distance, node.Depth, rank, SearchRoutes.ArrivalKey.From(node.State),
+                            () => BuildRoute(node).Inputs, blockedBy: node.BlockedBy);
+                    if (node.PreviewOnly) continue;
+                    node.Id = ++_nextId; node.Score = Score(node.State, node.Depth,_route,_guide);
                     _result.Depth = Math.Max(_result.Depth, node.Depth);
                     _result.CheckpointsReached=Math.Max(_result.CheckpointsReached,node.State.Checkpoint);
                     _result.NearestDistance = Math.Min(_result.NearestDistance, Distance(_route, node.State));
@@ -201,7 +217,7 @@ namespace Igtap.Tas.Core.Search
             private void Expand(List<Node> parents)
             {
                 var groups = Partition(parents); var output = new Batch[parents.Count];
-                int bestDepth = _job.Objective?.HasLookahead==true?_options.FrameLimit:_best?.Inputs.Length ?? _options.FrameLimit;
+                int bestDepth = ExtendingArrivals ? _options.FrameLimit : _best?.Inputs.Length ?? _options.FrameLimit;
                 _result.StolenTasks += _workers.RunTasks(groups,_options.ExperimentalWorkStealing,(worker,index) => {
                     {
                         if (Stop()) return;
@@ -210,6 +226,13 @@ namespace Igtap.Tas.Core.Search
                         var saved = fast == null ? sim.State.Copy() : null;
                         var batch = new Batch(); output[index] = batch;
                         int maximum = Math.Min(_options.FrameLimit - parent.Depth, bestDepth - parent.Depth);
+                        if (_options.TryWallclips && sim is IWallclipSearchSimulation techniques)
+                            foreach (var rows in techniques.WallclipInputs(maximum))
+                            {
+                                if (Stop()) break;
+                                Evaluate(worker, new Candidate { Inputs = rows, Resume = parent, FirstFrame = parent.Depth }, true, batch);
+                                batch.WallclipTrials++;
+                            }
                         maximum = Math.Min(maximum, Math.Max(_options.ChunkFrames, Math.Min(64, (int)Math.Ceiling(_job.Fps * .12))));
                         if (_route.DistanceToNext(parent.State) < Math.Max(_job.HalfWidth, _job.HalfHeight) * 3 + _route.Next(parent.State.Checkpoint).Radius)
                             maximum = Math.Min(maximum, Math.Max(2, (int)Math.Ceiling((double)_job.Fps / 50)));
@@ -221,7 +244,14 @@ namespace Igtap.Tas.Core.Search
                             for (int step = 1; step <= maximum && !Stop(); step++)
                             {
                                 long before = sim.State.Pus; batch.Frames++;
-                                if (!sim.Step(input, _options.Abilities, out string reason)) { Blocked(batch, reason); break; }
+                                if (!sim.Step(input, _options.Abilities, out string reason))
+                                {
+                                    Blocked(batch, reason);
+                                    if (reason != null && _job.Routes != null)
+                                        nodes.Add(new Node { Parent = parent, Input = input, Duration = positions.Count,
+                                            Depth = parent.Depth + positions.Count, State = sim.State.Copy(), BlockedBy = reason, PreviewOnly = true });
+                                    break;
+                                }
                                 batch.Pus += sim.State.Pus - before; positions.Add(sim.State.Player.Position);
                                 bool goal = AtGoal(sim.State);
                                 if (goal || HoldEndpoint(step, maximum, _options.ChunkFrames))
@@ -252,16 +282,23 @@ namespace Igtap.Tas.Core.Search
                 }
                 return groups;
             }
-            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain)
+            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain, Batch batch = null)
             {
-                var batch = new Batch(); var sim = worker.Sim; var parent = candidate.Resume ?? _root;
+                batch ??= new Batch(); var sim = worker.Sim; var parent = candidate.Resume ?? _root;
                 sim.Restore(parent.State);
                 var rows = new List<FrameInput>(16); var positions = new List<MotionVector>(16);
                 int end = Math.Min(candidate.FirstFrame + candidate.Inputs.Length, _options.FrameLimit);
                 for (int frame = parent.Depth; frame < end && !Stop(); frame++)
                 {
                     var input = candidate.Inputs[frame - candidate.FirstFrame]; long before = sim.State.Pus; batch.Frames++;
-                    if (!sim.Step(input, _options.Abilities, out var reason)) { Blocked(batch, reason); break; }
+                    if (!sim.Step(input, _options.Abilities, out var reason))
+                    {
+                        Blocked(batch, reason);
+                        if (reason != null && _job.Routes != null)
+                            batch.Nodes.Add(new Node { Parent = parent, Rows = rows.ToArray(), Positions = positions.ToArray(),
+                                Duration = rows.Count, Depth = frame, State = sim.State.Copy(), BlockedBy = reason, PreviewOnly = true });
+                        break;
+                    }
                     batch.Pus += sim.State.Pus - before; rows.Add(input); positions.Add(sim.State.Player.Position);
                     bool goal = AtGoal(sim.State);
                     if (goal || rows.Count == 16 || frame + 1 == end)
@@ -283,7 +320,22 @@ namespace Igtap.Tas.Core.Search
                 for (int attempt = 0; attempt < 24 && candidates.Count < Math.Max(2, _options.Workers * 2); attempt++)
                 {
                     var route = _plateaus[(_mutationSerial / 8) % _plateaus.Count];
-                    var candidate = Mutate(route, _mutationSerial++, _random, _job, _archive);
+                    int serial = _mutationSerial++;
+                    int round = serial / 8;
+                    // Give each refinement family a turn even on a short budget.
+                    // A long sweep of single-frame cuts used to delay splices and
+                    // alternative movement until hundreds of attempts had passed.
+                    var candidate = (serial % 8) switch
+                    {
+                        0 => ShortenHold(route, round * 2, _job),
+                        1 => Mutate(route, 33 + round % 32, _random, _job, _archive),
+                        2 => Mutate(route, 225 + round, _random, _job, _archive),
+                        3 => ShortenHold(route, round * 2 + 1, _job),
+                        4 => Mutate(route, 65 + round % 32, _random, _job, _archive),
+                        5 => Mutate(route, 226 + round * 6, _random, _job, _archive),
+                        6 => Mutate(route, 97 + round % 128, _random, _job, _archive),
+                        _ => Mutate(route, round % 33, _random, _job, _archive)
+                    };
                     if (candidate == null || candidate.Inputs.Length == 0 || candidate.Inputs.Length > _options.FrameLimit || SameRows(candidate.Inputs, route.Inputs)) continue;
                     if (!ReferenceEquals(route, _best)) _result.PlateauDrifts++;
                     candidates.Add(candidate);
@@ -321,6 +373,9 @@ namespace Igtap.Tas.Core.Search
                     for (int frame = parent.Depth; frame < end;)
                     {
                         var input = _actions[_random.Next(_actions.Length)];
+                        if (frame == parent.Depth && attempt % 2 == 0)
+                            input.X = Math.Sign(_route.Next(parent.State.Checkpoint).X - parent.State.Player.Position.X);
+                        if (input.X != 0 && _random.Next(4) == 0) input.X *= .8f;
                         int hold = Math.Min(end - frame, 1 << _random.Next(0, 7));
                         for (int i = 0; i < hold; i++) rows[frame++] = input;
                     }
@@ -399,11 +454,12 @@ namespace Igtap.Tas.Core.Search
         }
         private static double Distance(CheckpointRoute route, SearchState state)
         { return route.Remaining(state); }
-        private static double Score(SearchJob job, SearchState state, int depth,CheckpointRoute route)
+        private static double Score(SearchState state, int depth,CheckpointRoute route,GeometryGuide guide)
         {
             var p = state.Player;var next=route.Next(state.Checkpoint);double dx=next.X-p.Position.X,dy=next.Y-p.Position.Y;
             double distance = Math.Max(1, Math.Sqrt(dx * dx + dy * dy));
-            return route.Remaining(state) - Math.Min(distance * .25, (dx * p.Velocity.X + dy * p.Velocity.Y) / distance * .04) + depth * .015;
+            double detour = guide?.ExtraDistance(p.Position, state.Checkpoint, distance) ?? 0;
+            return route.Remaining(state) + detour - Math.Min(distance * .25, (dx * p.Velocity.X + dy * p.Velocity.Y) / distance * .04) + depth * .015;
         }
         private static FrameInput[] FilterSeed(FrameInput[] inputs, SearchAbilities abilities)
         {

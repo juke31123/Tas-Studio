@@ -3,7 +3,7 @@ param(
     [string]$HarmonyPath,
     [string]$HarmonyLicensePath,
     [switch]$Offline,
-    [switch]$PortableBruteforce,
+    [Alias('PortableBruteforce')][switch]$PortablePathFinder,
     [string]$UpstreamRoot
 )
 $ErrorActionPreference = 'Stop'
@@ -41,13 +41,13 @@ if ($builtVersion -ne $manifest.version) { throw "DLL version $builtVersion diff
 $output = Join-Path $root 'artifacts\Tas.Studio'
 New-Item -ItemType Directory -Force $output | Out-Null
 $packageFiles = @('TasStudio.dll', '0Harmony.dll', 'mod.json', 'INSTALL.md', 'Harmony-LICENSE.txt')
-if ($PortableBruteforce) {
-    if (!$UpstreamRoot) { throw 'PortableBruteforce requires the pinned local reference checkout via -UpstreamRoot.' }
-    $portableOutput = Join-Path $output 'Bruteforce'
-    & (Join-Path $root 'build-bruteforce.ps1') -UpstreamRoot $UpstreamRoot -ManagedDir $ManagedDir -OutputDirectory $portableOutput
+if ($PortablePathFinder) {
+    if (!$UpstreamRoot) { throw 'PortablePathFinder requires the pinned local reference checkout via -UpstreamRoot.' }
+    $portableOutput = Join-Path $output 'PathFinder'
+    & (Join-Path $root 'build-path-finder.ps1') -UpstreamRoot $UpstreamRoot -ManagedDir $ManagedDir -OutputDirectory $portableOutput
     $portable = Get-Content -LiteralPath (Join-Path $portableOutput 'package.json') -Raw | ConvertFrom-Json
-    $packageFiles += 'Bruteforce/package.json'
-    foreach ($entry in $portable.Files) { $packageFiles += 'Bruteforce/' + $entry.Path }
+    $packageFiles += 'PathFinder/package.json'
+    foreach ($entry in $portable.Files) { $packageFiles += 'PathFinder/' + $entry.Path }
 }
 $solverOutput = Join-Path $output 'Solver'
 New-Item -ItemType Directory -Force $solverOutput | Out-Null

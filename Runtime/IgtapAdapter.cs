@@ -182,7 +182,7 @@ namespace Igtap.Tas.Runtime
             SearchAbilityState.Resources(Player, IsAlive && !(bool)_deadField.GetValue(Player), disabled);
         public Core.Search.SearchUnlocks SearchUnlocks() => SearchAbilityState.Unlocks(Player);
         public void CaptureSearch(TasSession session, Core.Search.SearchJob job) => SearchExport.Capture(session, job);
-        public Core.Search.SearchBody[] CaptureSearchMap(TasSession session){var job=new Core.Search.SearchJob{Fps=session.Movie.FrameRate,Options=session.Search.Options.Copy()};SearchExport.Capture(session,job,true);return job.Geometry;}
+        public Core.Search.SearchBody[] CaptureSearchMap(TasSession session){var job=new Core.Search.SearchJob{Fps=session.Movie.FrameRate,Options=session.PathFinder.Options.Copy()};SearchExport.Capture(session,job,true);return job.Geometry;}
         private bool _enginePreviousHistory;
         public void BeginEngineCapture() { _enginePreviousHistory=SimulationCapture.CollectHistory; SimulationCoroutineCapture.Clear(); SimulationCapture.BeginHistory(); SimulationCapture.CollectHistory=true; }
         public void ExportEngineBootstrap(TasSession session,string directory) => SimulationCapture.Export(session,directory);

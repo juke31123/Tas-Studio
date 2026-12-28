@@ -1,4 +1,4 @@
-# Section bruteforce release scope
+# Section Path finder release scope
 
 The release target is a short-to-medium section optimizer, not a whole-run
 planner. The author supplies the start frame, a world-space point and goal
@@ -14,7 +14,7 @@ discovering new glitches are not release requirements.
 
 The optional input-chain mode describes a prescribed sequence such as holding
 right, jumping, then dashing with variable durations. It remains available for
-specialized timing experiments; normal bruteforce does not require a chain.
+specialized timing experiments; normal Path finder does not require a chain.
 Beam and Wave search generate their own inputs from the allowed abilities.
 
 ## Release checks

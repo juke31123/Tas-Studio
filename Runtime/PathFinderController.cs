@@ -10,7 +10,7 @@ using Igtap.Tas.Core.Simulation;
 
 namespace Igtap.Tas.Runtime
 {
-    internal sealed class BruteforceController : IDisposable
+    internal sealed class PathFinderController : IDisposable
     {
         private readonly TasSession _session;
         private readonly string _root;
@@ -23,6 +23,7 @@ namespace Igtap.Tas.Runtime
         public int MapRevision {get;private set;}
         public MotionVector MapPlayer {get;private set;}
         public string MapKey {get;private set;}="";
+        public string ResultMapKey { get; private set; } = "";
         public void CaptureMap()
         {
             if(!CanStart)throw new InvalidOperationException("Pause the TAS and finish pending edits before capturing the map.");
@@ -59,20 +60,22 @@ namespace Igtap.Tas.Runtime
         public SearchOptions Options { get; private set; } = new SearchOptions();
         public SearchResult Result { get; private set; } = new SearchResult();
         public SearchJob Job { get; private set; }
+        public bool GameCodeAvailable => _portableHost != null || !string.IsNullOrEmpty(EngineWorkerPath);
         public bool Busy => _setup != null || _preparing || _verifying || _worker != null;
         public bool Verifying => _verifying;
         public bool CanAccept => _verified && Result.Inputs.Length > 0 && !Busy && _session.Active && _session.Frozen && !_session.HasPendingEdits;
         public bool CanStart => !Busy && _session.Active && _session.Frozen && _session.CanEditTimeline && !_session.HasPendingEdits;
+        public bool ImprovingRoute => Job?.ImproveRoute == true && Result.JobId == Job.Id;
         public bool GpuSupported => _gpu.Supported;
         internal bool GpuCheckPending => _gpu.Pending;
         public string GpuCompatibility => _gpu.Status;
         internal string WorkerPath { get; set; }
         internal string EngineWorkerPath { get; set; }
-        public BruteforceController(TasSession session, string root)
+        public PathFinderController(TasSession session, string root)
         {
             _session = session; _root = Path.Combine(root, "search");
             Directory.CreateDirectory(_root);
-            WorkerPath = Path.Combine(Path.GetDirectoryName(typeof(BruteforceController).Assembly.Location), "Solver", "TasStudio.Solver.exe");
+            WorkerPath = Path.Combine(Path.GetDirectoryName(typeof(PathFinderController).Assembly.Location), "Solver", "TasStudio.Solver.exe");
             try {
                 EngineWorkerPath=EngineHostLocation.Find(root);
                 if (EngineHostPackage.Exists(root) && string.Equals(EngineWorkerPath,
@@ -138,6 +141,50 @@ namespace Igtap.Tas.Runtime
             }
             StartPrepared();
         }
+
+        public void Improve(string jobId, int index, SearchOptions settings)
+        {
+            if (!CanStart || Job == null || !Result.Finished || Job.Id != jobId || Result.JobId != jobId ||
+                index < 0 || index >= Result.Routes.Length || ResultMapKey != _session.Adapter.LoadedMapKey)
+                throw new InvalidOperationException("Select a route from the finished search while the original TAS is paused.");
+            CheckSource();
+            var route = Result.Routes[index];
+            var inputs = route.Winner ? Result.Inputs : route.Inputs;
+            if (inputs == null || inputs.Length == 0) throw new InvalidOperationException("This route has no usable inputs.");
+
+            if (settings.Mode != "beam" && settings.Mode != "wave")
+                throw new InvalidOperationException("Choose Beam or Wave in Search setup to improve a result.");
+            var options = Job.Options.Copy();
+            options.Mode = settings.Mode;
+            options.Seconds = settings.Seconds;
+            options.Workers = settings.Workers;
+            options.GpuAssist = settings.GpuAssist;
+            options.ExperimentalWorkStealing = settings.ExperimentalWorkStealing;
+            if (SearchFiles.Hash(options) != SearchFiles.Hash(settings))
+                throw new InvalidOperationException("Restore the original start, route, limits, and movement options to improve this result.");
+            if (options.GpuAssist && !GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
+            options.Seed = unchecked(options.Seed + 7919);
+
+            // Same recording, start state and map. Reuse the captured native
+            // prefix and give the next worker a copy of the selected inputs.
+            var job = Job.CopyForSearch();
+            job.Id = Guid.NewGuid().ToString("N"); job.Options = options.Copy();
+            job.SeedInputs = (FrameInput[])inputs.Clone(); job.ImproveRoute = true;
+            string directory = Path.Combine(_root, job.Id);
+            Directory.CreateDirectory(directory);
+            File.Copy(Path.Combine(_directory, "original.tas.json"), Path.Combine(directory, "original.tas.json"));
+            if (job.Simulator == EngineSearchSpec.Backend)
+            {
+                string capture = Path.Combine(directory, "engine"); Directory.CreateDirectory(capture);
+                foreach (string file in new[] { "native.trace.json", "start.json", "world.json", "animation.json" })
+                    File.Copy(Path.Combine(_directory, "engine", file), Path.Combine(capture, file));
+            }
+            var worker = StartWorker(job, directory);
+            Job = job; Options = options; _directory = directory; _worker = worker; _nextPoll = 0;
+            _workerError = ""; _verified = false;
+            Result = new SearchResult { JobId = job.Id, MovieHash = _sourceHash, Simulator = job.Simulator,
+                Status = "Improving selected route", Message = "Searching from the selected inputs across the same checkpoints. The original TAS remains paused." };
+        }
         private void StartPrepared()
         {
             _workerError="";
@@ -147,6 +194,7 @@ namespace Igtap.Tas.Runtime
             _engineCapture=(_session.Adapter as object) as IEngineSearchCapture;
             _useEngine=!string.IsNullOrEmpty(EngineWorkerPath) && _engineCapture!=null;
             if (Options.Mode=="wave" && !_useEngine) throw new InvalidOperationException("Wave search requires the prepared local game-code host. Chain and beam remain available.");
+            if (Options.TryWallclips && !_useEngine) throw new InvalidOperationException("Wallclip trials require the game-code simulator.");
             if (_portableHost != null && !_useEngine) throw new InvalidOperationException("The portable simulator requires the game-code capture adapter.");
             string worker=_useEngine ? EngineWorkerPath : WorkerPath;
             if (!File.Exists(worker)) throw new FileNotFoundException(_useEngine ? "The registered local game-code host is missing. Prepare or register it again." : "The external Solver folder is missing. Install the full Tas Studio package.", worker);
@@ -175,24 +223,33 @@ namespace Igtap.Tas.Runtime
         private void Launch()
         {
             _preparing = false;
+            ResultMapKey = _session.Adapter.LoadedMapKey;
             if(_useEngine)
             {
                 if(_enginePrefix==null || _enginePrefix.Inputs.Count!=Options.StartFrame) throw new InvalidOperationException("The native engine prefix is incomplete.");
                 string capture=Path.Combine(_directory,"engine");
                 _enginePrefix.Validate(); SearchFiles.Write(Path.Combine(capture,"native.trace.json"),_enginePrefix);
                 _engineCapture.CaptureEngineSummary(_session,Job);
+                if ((_session.Adapter as object) is ISearchMapCapture map)
+                    Job.Geometry = map.CaptureSearchMap(_session);
                 Job.Simulator=EngineSearchSpec.Backend;
                 Job.Engine=new EngineSearchSpec {TraceHash=SimulationTraceComparer.FileHash(Path.Combine(capture,"native.trace.json")),
                     StartHash=SimulationTraceComparer.FileHash(Path.Combine(capture,"start.json")),WorldHash=_enginePrefix.WorldHash,AnimationHash=_enginePrefix.AnimationHash};
                 _engineCapture.EndEngineCapture(); _engineCapture=null; _enginePrefix=null;
             }
             else _session.Adapter.CaptureSearch(_session, Job);
-            Job.Validate(); SearchFiles.Write(Path.Combine(_directory, "job.json"), Job);
-            string worker=_useEngine ? EngineWorkerPath : WorkerPath;
-            var info = new ProcessStartInfo { FileName = worker, Arguments = (_useEngine ? "solve " : "") + "\"" + Path.Combine(_directory, "job.json") + "\"",
-                WorkingDirectory = Path.GetDirectoryName(worker), UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
-            _worker = Process.Start(info) ?? throw new InvalidOperationException("The external solver did not start.");
+            _worker = StartWorker(Job, _directory);
             Result.Simulator=Job.Simulator; Result.Status = "Searching"; Result.Message = "External exploratory simulation running. The game remains paused."; _nextPoll = 0;
+        }
+        private Process StartWorker(SearchJob job, string directory)
+        {
+            job.Validate();
+            string path = Path.Combine(directory, "job.json"); SearchFiles.Write(path, job);
+            bool engine = job.Simulator == EngineSearchSpec.Backend;
+            string worker = engine ? EngineWorkerPath : WorkerPath;
+            var info = new ProcessStartInfo { FileName = worker, Arguments = (engine ? "solve " : "") + "\"" + path + "\"",
+                WorkingDirectory = Path.GetDirectoryName(worker), UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+            return Process.Start(info) ?? throw new InvalidOperationException("The external solver did not start.");
         }
         public void ObserveFrame()
         {
@@ -268,6 +325,8 @@ namespace Igtap.Tas.Runtime
                         Result.CheckpointsReached=_verifiedCheckpoint;Result.CheckpointCount=_verificationRoute.Count;
                         Result.Message = _verified ? "Native replay visited every checkpoint in order and reached the finish. Accept result stages a replacement from frame " + Options.StartFrame + ". Save edits applies it." :
                             _policyFailure ?? "The native replay did not visit every checkpoint in order and finish alive ("+_verifiedCheckpoint+" / "+_verificationRoute.Count+"). Keep the original TAS and adjust the simulation/search.";
+                        if (_verified && Result.ImprovementBaselineFrames > Result.Inputs.Length)
+                            Result.Verification = "Faster route verified in game";
                         SearchFiles.Write(Path.Combine(_directory, "verification.json"), new { Passed = _verified, At = at, CheckpointsReached=_verifiedCheckpoint, CheckpointCount=_verificationRoute.Count,Job.Options.GoalX, Job.Options.GoalY, Job.Options.GoalRadius,
                             Scope = "Native goal reachability; experimental simulator parity is not certified." });
                     }

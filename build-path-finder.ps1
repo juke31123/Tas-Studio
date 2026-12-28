@@ -79,4 +79,4 @@ $manifest = [ordered]@{
 $sourceHash = [IO.File]::ReadAllText((Join-Path $reference 'enginesim\obj\game\game-source.sha256')).Trim()
 if ($sourceHash -ne $manifest.GameSha256) { $manifest['RechargeOriginalSha256'] = $sourceHash }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'package.json') -Encoding UTF8
-Write-Output "Built portable Bruteforce tools in $OutputDirectory. Generated game code is excluded."
+Write-Output "Built portable Path finder tools in $OutputDirectory. Generated game code is excluded."

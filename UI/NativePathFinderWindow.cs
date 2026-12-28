@@ -1,0 +1,490 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using Igtap.Tas.Core.Search;
+using Igtap.Tas.DesktopModel;
+using N = Igtap.Tas.UI.NativeMethods;
+
+namespace Igtap.Tas.UI
+{
+    // Third top-level window on Studio's existing STA thread. Unity is reached
+    // only by queued commands; the search itself runs in the external worker.
+    internal sealed class NativePathFinderWindow : IDisposable
+    {
+        private readonly StudioChannel _channel;
+        private readonly IntPtr _owner;
+        private readonly bool _visible;
+        private readonly N.WindowProc _procedure;
+        private readonly NativeTheme _theme = new NativeTheme();
+        private readonly Dictionary<int, IntPtr> _controls = new Dictionary<int, IntPtr>();
+        private readonly Dictionary<int, string> _text = new Dictionary<int, string>();
+        private IntPtr _handle;
+        private string _className, _localError = "",_windowTitle="";
+        private float _scale = 1;
+        private bool _initialised;
+        private int _scroll, _page;
+        private NativeCheckpointMap _map;
+        private NativeTooltips _tooltips;
+        private SearchRoutePreview[] _listedRoutes;
+        private static readonly int[][] Pages = {
+            new[] { 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 32, 33, 35, 50, 53 },
+            new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73 },
+            new[] { 30, 45, 74, 75 }
+        };
+        private static readonly (int Id, SearchUpgrades Upgrade, string Label)[] UpgradeControls = {
+            (58, SearchUpgrades.OmniDash, "Omni dash"),
+            (59, SearchUpgrades.BlockSwap, "Block swap"),
+            (60, SearchUpgrades.RefillOrbs, "Refill orbs"),
+            (61, SearchUpgrades.Zippers, "Zippers")
+        };
+        internal IntPtr Handle => _handle;
+        internal IntPtr MapHandle=>_map?.Handle??IntPtr.Zero;
+        public bool ProcessKey(ref N.Message message)=>_map?.ProcessKey(ref message)==true;
+        public NativePathFinderWindow(StudioChannel channel, IntPtr owner, bool visible)
+        { _channel = channel; _owner = owner; _visible = visible; _procedure = Procedure; }
+        public void Open()
+        {
+            if (_handle != IntPtr.Zero) { if (_visible) { N.ShowWindow(_handle, 9); N.SetForegroundWindow(_handle); } return; }
+            _windowTitle="";
+            if (_className == null)
+            {
+                _className = "TasStudio.PathFinder." + Guid.NewGuid().ToString("N");
+                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Instance = N.GetModuleHandle(null),
+                    Procedure = Marshal.GetFunctionPointerForDelegate(_procedure), Cursor = N.LoadCursor(IntPtr.Zero, new IntPtr(32512)),
+                    Background = _theme.Brush(NativeTheme.Back), Name = _className };
+                if (N.RegisterClassEx(ref wc) == 0) { _className = null; throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            }
+            _handle = N.CreateWindowEx(0, _className, "Tas Studio - Path finder", 0x02EF0000,
+                _visible ? unchecked((int)0x80000000) : -30000, _visible ? unchecked((int)0x80000000) : -30000,
+                920, 740, _owner, IntPtr.Zero, N.GetModuleHandle(null), IntPtr.Zero);
+            if (_handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            NativeTheme.DarkTitle(_handle); _theme.WindowIcon(_handle);
+            _scale = Math.Max(1, N.GetDpiForWindow(_handle) / 96f); _theme.Scale(_scale);
+            Add(70, "BUTTON", "Search setup"); Add(71, "BUTTON", "Advanced options"); Add(72, "BUTTON", "Results");
+            Add(1, "STATIC", "Route"); Add(16, "STATIC", "Search limits"); Add(17, "STATIC", "Algorithm");
+            Add(18, "STATIC", "Use Advanced options for movement, checkpoint scoring, and worker settings.");
+            Add(73, "STATIC", "Checkpoint scoring"); Add(40, "STATIC", "Solver resources");
+            Add(2, "STATIC", "Start frame"); Add(3, "EDIT", "0"); Add(4, "BUTTON", "Use current TAS frame");
+            Add(5, "STATIC", "Maximum frames"); Add(6, "EDIT", "180");
+            Add(7, "STATIC", "Search time (seconds)"); Add(8, "EDIT", "30");
+            Add(9, "STATIC", "CPU workers"); Add(10, "EDIT", "2");
+            Add(13, "STATIC", "Input hold hint"); Add(14, "EDIT", "1");
+            Add(15,"STATIC","Place a finish point on the checkpoint map.");
+            Add(20, "STATIC", "Allowed abilities");
+            Add(21, "BUTTON", "Jump", true); Add(22, "BUTTON", "Extra air jump", true);
+            Add(23, "BUTTON", "Dash", true); Add(24, "BUTTON", "Wall jump", true);
+            foreach (var control in UpgradeControls) Add(control.Id, "BUTTON", control.Label, true);
+            Add(62, "STATIC", "");
+            Add(63, "BUTTON", "Try wallclips", true);
+            Add(64, "STATIC", "Routes kept per point");
+            Add(65, "EDIT", "1");
+            N.SendMessage(_controls[63], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            Add(25, "STATIC", "Enable any abilities the solver may use if the player unlocks them.");
+            Add(26, "BUTTON", "Start search"); Add(27, "BUTTON", "Cancel / discard preview");
+            Add(28, "BUTTON", "Verify in game"); Add(29, "BUTTON", "Use verified route");
+            Add(30, "EDIT", ""); Add(31, "STATIC", ""); Add(66, "STATIC", "Ready to search");
+            Add(32, "COMBOBOX", "");
+            Add(74, "COMBOBOX", ""); Add(75, "BUTTON", "Improve Run");
+            N.EnableWindow(_controls[75], false);
+            foreach(var mode in new[] {"Beam search", "Exhaustive input chain", "Wave search"}) N.SendText(_controls[32],0x143,IntPtr.Zero,mode);
+            N.SendMessage(_controls[32],0x14E,IntPtr.Zero,IntPtr.Zero);
+            Add(33, "EDIT", "R:1-30; R+J:1-6; R:1-40");
+            Add(34, "BUTTON", "Work stealing (experimental)",true);
+            Add(35, "BUTTON", "Checkpoint map...");
+            Add(50,"BUTTON","Allow extra frames",true);Add(51,"STATIC","Extra frames allowed");Add(52,"EDIT","1000");
+            Add(53,"BUTTON","Time per checkpoint",true);Add(54,"BUTTON","Score with lookahead",true);Add(55,"EDIT","60");
+            Add(57, "BUTTON", "GPU Assist (Beam)", true);
+            N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[57], false);
+            N.SendMessage(_controls[33], 0xC5, new IntPtr(4000), IntPtr.Zero);
+            Add(45, "STATIC", "Verify in game before using a route. Save edits in the Frame Editor to apply it.");
+            _tooltips = new NativeTooltips(_handle, _controls,
+                (70, "Pick a TAS start frame, mark the route, and set the search limits."),
+                (71, "Control permitted movement, checkpoint scoring, and CPU or GPU resources."),
+                (72, "Read search progress, candidate status, and detailed statistics. You can select and copy text."),
+                (74, "Pick a completed or partial route from this search. The winner is listed first."),
+                (75, "Continue optimizing the selected route. Choose Beam or Wave and set the total time budget in Search setup first."),
+                (3, "First frame to replace. Frames before this point are kept. Using a result replaces the inputs from this point onward as a draft."),
+                (4, "Copy the current Frame Editor cursor to Start frame."),
+                (35, "Place the finish and any ordered checkpoints on the map. The last point is the finish."),
+                (32, "Beam balances exploration with route refinement. Wave explores and mutates promising routes. Exhaustive input chain tests the hold lengths you supply."),
+                (33, "For Exhaustive input chain. Separate segments with semicolons. R+J:1-6 tests right plus jump held for 1 to 6 frames."),
+                (6, "Maximum length of the replacement section, in recorded TAS frames. With Allow extra frames on, this becomes the target plus the allowance in Advanced options."),
+                (8, "Time the search may spend in seconds. With Time per checkpoint checked, this budget applies to each leg."),
+                (50, "Allow routes beyond the frame target. Change the extra-frame allowance in Advanced options."),
+                (53, "Give each checkpoint its own time budget. Enable this to keep alternate arrivals or score by looking ahead."),
+                (21, "Allow a jump input. This also supplies the jump input for wallclips."),
+                (22, "Allow the solver to spend an extra air jump when the player has one."),
+                (23, "Allow dash inputs when the player has a dash available."),
+                (24, "Allow the unlocked wall-jump ability."),
+                (58, "Allow vertical and diagonal dashes when Omni dash is unlocked."),
+                (59, "Allow a dash to swap the active block set when Block swap is unlocked."),
+                (60, "Allow routes that touch unlocked dash or air-jump refill orbs."),
+                (61, "Allow interaction with unlocked zipper platforms, which move when touched."),
+                (63, "Beam and Wave can line up near a wall, turn, and jump using ordinary inputs. Requires Jump and the game-code simulator."),
+                (52, "Extra recorded frames the entire route may use above the target. Requires Allow extra frames."),
+                (54, "Evaluate a short continuation toward the next point to score arrivals. Those preview inputs stay out of the route."),
+                (55, "Maximum number of frames to preview after each checkpoint for lookahead scoring."),
+                (65, "Number of different arrivals to consider for the next checkpoint. More arrivals share the same per-checkpoint time budget."),
+                (10, "Number of CPU workers, from 1 to 32. More workers can increase CPU and memory use."),
+                (14, "Preferred action length for Beam. It also explores other input timings."),
+                (34, "Let idle Beam workers take queued work from other workers. This can change how efficiently a search uses the CPU."),
+                (57, "Use a compatible OpenCL GPU to screen Beam candidates. The game-code simulator still checks the proposed inputs on the CPU."),
+                (26, "Search the selected section outside the game. Your TAS changes only when you apply a verified route with Save edits."),
+                (27, "Stop the active search or dismiss the current candidate preview."),
+                (28, "Replay the candidate in IGTAP and check that it reaches the required points in order."),
+                (29, "Stage the verified inputs as a draft. Save edits applies the draft. Discard keeps the original route."));
+            Fonts(); SelectPage(0); _initialised = false; Refresh();
+            Send(new Command { Action = "searchOpen" });
+            if (_visible) N.ShowWindow(_handle, 5);
+        }
+        private void Add(int id, string kind, string value, bool check = false)
+        {
+            uint style = kind == "COMBOBOX" ? 0x00200003u : kind == "EDIT" ? id == 30 ? 0x00A00844u : 0x00800080u : kind == "BUTTON" ? check ? 3u : 11u : 0u;
+            var handle = N.CreateWindowEx(0, kind, value, 0x50010000 | style, 0, 0, 1, 1, _handle, new IntPtr(id), N.GetModuleHandle(null), IntPtr.Zero);
+            if (handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            _controls[id] = handle;
+            if (check) { N.SetWindowTheme(handle, "", ""); N.SendMessage(handle, 0xF1, new IntPtr(1), IntPtr.Zero); }
+            if (kind == "EDIT" && id != 30) N.SendMessage(handle, 0xC5, new IntPtr(32), IntPtr.Zero);
+        }
+        private void Fonts()
+        {
+            _theme.Scale(_scale); _tooltips?.Scale(_scale);
+            foreach (var control in _controls)
+                N.SendMessage(control.Value, 0x30, control.Key == 1 || control.Key == 16 || control.Key == 73 || control.Key == 20 || control.Key == 40
+                    ? _theme.Title : control.Key == 30 ? _theme.Mono : _theme.Normal, new IntPtr(1));
+        }
+
+        private void SelectPage(int page)
+        {
+            _tooltips?.Hide();
+            _page = page; _scroll = 0;
+            for (int i = 0; i < Pages.Length; i++)
+                foreach (int id in Pages[i]) N.ShowWindow(_controls[id], i == page && id != 33 ? 8 : 0);
+            ShowInputChain();
+            Layout();
+        }
+
+        private void ShowInputChain() => N.ShowWindow(_controls[33], _page == 0 &&
+            N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1 ? 8 : 0);
+        private void Layout(int? offset = null)
+        {
+            if (_controls.Count == 0 || _handle == IntPtr.Zero) return;
+            N.GetClientRect(_handle, out var rect);
+            if (rect.Right <= 0 || rect.Bottom <= 0) return;
+            int viewport = (int)(rect.Bottom / _scale), h = Math.Max(650, viewport);
+            int position = Math.Max(0, Math.Min(offset ?? _scroll, h - viewport));
+            if (offset.HasValue && position == _scroll) return;
+            _tooltips?.Hide();
+            _scroll = position;
+            var scroll = new N.Scroll { Size = (uint)Marshal.SizeOf<N.Scroll>(), Mask = 7, Min = 0, Max = h - 1, Page = (uint)Math.Max(1, viewport), Position = _scroll };
+            N.SetScrollInfo(_handle, 1, ref scroll, true);
+            // Showing or hiding the scrollbar also changes the client width.
+            N.GetClientRect(_handle, out rect);
+            int w = (int)(rect.Right / _scale), half = (w - 48) / 2;
+            var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height)>(_controls.Count);
+            void Move(int id, int x, int y, int width, int height) => moves.Add((_controls[id],
+                (int)(x * _scale), (int)((y - _scroll) * _scale), Math.Max(1, (int)(width * _scale)), Math.Max(1, (int)(height * _scale))));
+
+            int right = w - half - 20;
+            int tabWidth = (w - 56) / 3;
+            for (int i = 0; i < 3; i++) Move(70 + i, 20 + i * (tabWidth + 8), 16, tabWidth, 34);
+
+            Move(1, 20, 69, half, 30);
+            Move(2, 20, 110, 108, 26); Move(3, 132, 106, 90, 30); Move(4, 232, 106, half - 212, 30);
+            Move(35, right, 106, half, 30);
+            Move(15, 20, 148, w - 40, 42);
+            Move(16, 20, 202, w - 40, 30);
+            Move(17, 20, 246, 108, 26); Move(32, 132, 242, half - 112, 145); Move(33, right, 242, half, 29);
+            Move(5, 20, 290, 155, 28); Move(6, half - 65, 286, 85, 30);
+            Move(7, right, 290, 200, 28); Move(8, w - 105, 286, 85, 30);
+            Move(50, 20, 328, half, 28); Move(53, right, 328, half, 28);
+            Move(18, 20, 373, w - 40, 52);
+
+            Move(20, 20, 69, half, 30); Move(25, 20, 104, w - 40, 28);
+            for (int i = 0; i < UpgradeControls.Length; i++)
+            {
+                int x = 20 + i * (w - 40) / 4;
+                Move(21 + i, x, 138, (w - 40) / 4, 26);
+                Move(UpgradeControls[i].Id, x, 167, (w - 40) / 4, 26);
+            }
+            Move(63, 20, 201, half, 28); Move(62, right, 201, half, 56);
+            Move(73, 20, 266, half, 30); Move(40, right, 266, half, 30);
+            Move(51, 20, 309, 188, 28); Move(52, half - 65, 306, 85, 30);
+            Move(64, 20, 349, 188, 28); Move(65, half - 65, 346, 85, 30);
+            Move(54, 20, 387, half - 98, 28); Move(55, half - 65, 386, 85, 30);
+            Move(9, right, 309, 180, 28); Move(10, w - 105, 306, 85, 30);
+            Move(13, right, 349, 180, 28); Move(14, w - 105, 346, 85, 30);
+            Move(57, right, 386, half, 28); Move(34, right, 423, half, 28);
+
+            Move(74, 20, 71, w - 210, 200); Move(75, w - 180, 71, 160, 31);
+            Move(30, 20, 114, w - 40, h - 326); Move(45, 20, h - 201, w - 40, 32);
+            Move(66, 20, h - 165, w - 40, 22); Move(31, 20, h - 141, w - 40, 53);
+            Move(26, 20, h - 82, half, 33); Move(27, right, h - 82, half, 33);
+            Move(28, 20, h - 42, half, 33); Move(29, right, h - 42, half, 33);
+
+            // Prevent Win32 from copying or repainting pixels while controls still
+            // overlap their neighbours' previous positions. Repaint the exposed
+            // background and all child controls after the entire layout is in place.
+            const uint flags = 0x0004 | 0x0008 | 0x0010 | 0x0100; // NOZORDER, NOREDRAW, NOACTIVATE, NOCOPYBITS
+            var batch = N.BeginDeferWindowPos(moves.Count);
+            foreach (var move in moves)
+            {
+                if (batch == IntPtr.Zero) break;
+                batch = N.DeferWindowPos(batch, move.Window, IntPtr.Zero, move.X, move.Y, move.Width, move.Height, flags);
+            }
+            if (batch == IntPtr.Zero || !N.EndDeferWindowPos(batch))
+                foreach (var move in moves)
+                    N.SetWindowPos(move.Window, IntPtr.Zero, move.X, move.Y, move.Width, move.Height, flags);
+            N.RedrawWindow(_handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0400); // INVALIDATE, ERASE, ALLCHILDREN, FRAME
+        }
+        private IntPtr Procedure(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp)
+        {
+            try
+            {
+                switch (message)
+                {
+                    case 0x10: N.DestroyWindow(hwnd); return IntPtr.Zero;
+                    case 0x2: _tooltips?.Dispose(); _tooltips = null; _listedRoutes = null; _map?.Dispose();_map=null;_handle = IntPtr.Zero; _controls.Clear(); _text.Clear(); return IntPtr.Zero;
+                    case 0x24:
+                        var size = Marshal.PtrToStructure<N.MinMax>(lp); size.MinTrack.X = (int)(820 * _scale); size.MinTrack.Y = (int)(600 * _scale);
+                        Marshal.StructureToPtr(size, lp, false); return IntPtr.Zero;
+                    case 0x5: Layout(); return IntPtr.Zero;
+                    case 0x20A: Layout(_scroll - Math.Sign((short)((wp.ToInt64() >> 16) & 0xffff)) * 60); return IntPtr.Zero;
+                    case 0x115:
+                        var info = new N.Scroll { Size = (uint)Marshal.SizeOf<N.Scroll>(), Mask = 0x17 };
+                        if (!N.GetScrollInfo(hwnd, 1, ref info)) return IntPtr.Zero;
+                        int code = (int)(wp.ToInt64() & 0xffff);
+                        int target = code switch
+                        {
+                            0 => _scroll - 30,
+                            1 => _scroll + 30,
+                            2 => _scroll - (int)info.Page,
+                            3 => _scroll + (int)info.Page,
+                            4 => (int)((wp.ToInt64() >> 16) & 0xffff),
+                            5 => info.Track,
+                            6 => info.Min,
+                            7 => info.Max,
+                            _ => _scroll
+                        };
+                        Layout(target); return IntPtr.Zero;
+                    case 0x2E0:
+                        _scale = (wp.ToInt64() & 0xffff) / 96f; var rect = Marshal.PtrToStructure<N.Rect>(lp);
+                        N.MoveWindow(hwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, true); Fonts(); Layout(); return IntPtr.Zero;
+                    case 0x111:
+                        int id = (int)(wp.ToInt64() & 0xffff), notification = (int)((wp.ToInt64() >> 16) & 0xffff);
+                        if (notification == 0) Click(id);
+                        if (id == 32 && notification == 1) ShowInputChain();
+                        return IntPtr.Zero;
+                    case 0x2B:
+                        var item = Marshal.PtrToStructure<N.DrawItem>(lp); _theme.Button(item, item.Id == 26 || item.Id == 29, item.Id == 70 + _page, item.Id == 27); return new IntPtr(1);
+                    case 0x133: case 0x134: case 0x135: case 0x138:
+                        uint color = message == 0x133 || message == 0x134 ? NativeTheme.Input : NativeTheme.Back;
+                        N.SetBkColor(wp, color); N.SetTextColor(wp, NativeTheme.Text); return _theme.Brush(color);
+                    case 0x14: return new IntPtr(1);
+                    case 0xF:
+                        var dc = N.BeginPaint(hwnd, out var paint); N.GetClientRect(hwnd, out var area);
+                        N.FillRect(dc, ref area, _theme.Brush(NativeTheme.Back)); N.EndPaint(hwnd, ref paint); return IntPtr.Zero;
+                }
+            }
+            catch (Exception e) { _localError = e.Message; }
+            return N.DefWindowProc(hwnd, message, wp, lp);
+        }
+        private bool Checked(int id) => N.SendMessage(_controls[id], 0xF0, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1;
+        private string Text(int id) { var s = new StringBuilder(1024); N.GetWindowText(_controls[id], s, s.Capacity); return s.ToString(); }
+        private void Text(int id, string value)
+        {
+            var control = _controls[id];
+            if ((_text.TryGetValue(id, out var old) && old == value) || (id == 30 && N.GetFocus() == control)) return;
+            int line = id == 30 ? N.SendMessage(control, 0xCE, IntPtr.Zero, IntPtr.Zero).ToInt32() : 0;
+            N.SetWindowText(control, value);
+            if (line > 0) N.SendMessage(control, 0xB6, IntPtr.Zero, new IntPtr(line));
+            _text[id] = value;
+        }
+        private int Number(int id, int minimum, int maximum)
+        { if (!SearchFiles.TryInt(Text(id), minimum, maximum, out int value)) throw new ArgumentException("Enter a whole number between " + minimum + " and " + maximum + "."); return value; }
+        private SearchOptions Options()
+        {
+            var current = _channel.Latest.Search.Options.Copy();
+            current.StartFrame = Number(3, 0, _channel.Latest.Frames); current.Horizon = Number(6, 1, 20000);
+            current.Seconds = Number(8, 1, 86400); current.Workers = Number(10, 1, 32); current.ChunkFrames = Number(14, 1, 30);
+            current.UseFrameTarget=Checked(50);current.SecondsPerCheckpoint=Checked(53);current.UseCheckpointLookahead=current.SecondsPerCheckpoint&&Checked(54);
+            if(current.UseFrameTarget)current.FrameAllowance=Number(52,0,20000);
+            if(current.UseCheckpointLookahead)current.CheckpointLookaheadFrames=Number(55,1,20000);
+            if(current.SecondsPerCheckpoint)current.CheckpointArrivals=Number(65,1,8);
+            int mode=N.SendMessage(_controls[32],0x147,IntPtr.Zero,IntPtr.Zero).ToInt32();
+            current.Mode = mode==2 ? "wave" : mode==1 ? "chain" : "beam"; current.Chain = Text(33);
+            current.ExperimentalWorkStealing=Checked(34);
+            current.GpuAssist = current.Mode == "beam" && _channel.Latest.Search.GpuSupported && Checked(57);
+            current.Abilities = (Checked(21) ? SearchAbilities.Jump : 0) | (Checked(22) ? SearchAbilities.AirJump : 0) |
+                (Checked(23) ? SearchAbilities.Dash : 0) | (Checked(24) ? SearchAbilities.WallJump : 0);
+            current.GlitchPolicy = WallclipAvailable(mode) && Checked(63) ? SearchOptions.WallclipPolicy : "none";
+            current.DisabledUpgrades = SearchUpgrades.None;
+            foreach (var control in UpgradeControls)
+                if (!Checked(control.Id)) current.DisabledUpgrades |= control.Upgrade;
+            current.Validate(_channel.Latest.Frames); return current;
+        }
+        private void Click(int id)
+        {
+            switch (id)
+            {
+                case 70: case 71: case 72: SelectPage(id - 70); break;
+                case 75:
+                    int selected = N.SendMessage(_controls[74], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                    var result = _channel.Latest?.Search.Result;
+                    if (result != null && ReferenceEquals(result.Routes, _listedRoutes) && selected >= 0)
+                        ImproveRoute(result.JobId, selected);
+                    break;
+                case 4: N.SetWindowText(_controls[3], (_channel.Latest?.Cursor ?? 0).ToString()); break;
+                case 26:
+                    var options=Options();
+                    if(options.Checkpoints.Length==0)throw new ArgumentException("Place a finish point on the checkpoint map first.");
+                    Send(new Command { Action = "searchStart", SearchOptions = options });
+                    if (_localError.Length == 0) SelectPage(2);
+                    break;
+                case 27: Send(new Command { Action = "searchCancel" }); break;
+                case 28: RequireMatchingOptions(); Send(new Command { Action = "searchVerify" }); break;
+                case 29: RequireMatchingOptions(); Send(new Command { Action = "searchAccept" }); break;
+                case 35:if(_map==null)_map=new NativeCheckpointMap(_channel,_handle,_visible,ImproveRoute);_map.Open();break;
+            }
+        }
+        private void ImproveRoute(string jobId, int index)
+        {
+            var options = Options();
+            if (options.Mode == "chain") throw new InvalidOperationException("Choose Beam or Wave in Search setup first.");
+            Send(new Command { Action = "searchImprove", Name = jobId, Start = index, SearchOptions = options });
+            if (_localError.Length == 0) SelectPage(2);
+        }
+        private void RequireMatchingOptions()
+        {
+            if (SearchFiles.Hash(Options()) != SearchFiles.Hash(_channel.Latest.Search.Options))
+                throw new InvalidOperationException("These controls changed. Start a new search before verifying or accepting a candidate.");
+        }
+        private void Send(Command command) { _localError = _channel.Send(command) ? "" : "The Studio command queue is unavailable."; }
+        public void Refresh()
+        {
+            _tooltips?.Refresh();
+            _map?.Refresh();
+            if (_handle == IntPtr.Zero || _channel.Latest == null) return;
+            var snapshot = _channel.Latest; var search = snapshot.Search; var options = search.Options; var result = search.Result;
+            RefreshRoutes(search);
+            string title="Tas Studio - Path finder - "+snapshot.LoadedMap;
+            if(title!=_windowTitle){N.SetWindowText(_handle,title);_windowTitle=title;}
+            if (!_initialised)
+            {
+                foreach (var value in new[] { (3, result.JobId.Length > 0 ? options.StartFrame : snapshot.Cursor), (6, options.Horizon), (8, options.Seconds), (10, options.Workers), (14, options.ChunkFrames) })
+                    N.SetWindowText(_controls[value.Item1], value.Item2.ToString(CultureInfo.InvariantCulture));
+                _initialised = true;
+                for (int i = 0; i < 4; i++) N.SendMessage(_controls[21 + i], 0xF1, new IntPtr(((int)options.Abilities & (1 << i)) != 0 ? 1 : 0), IntPtr.Zero);
+                foreach (var control in UpgradeControls)
+                    N.SendMessage(_controls[control.Id], 0xF1, new IntPtr((options.DisabledUpgrades & control.Upgrade) == 0 ? 1 : 0), IntPtr.Zero);
+                // UI order is Jump, Air jump, Dash, Wall jump: it matches the flag bits.
+                N.SendMessage(_controls[32], 0x14E, new IntPtr(options.Mode == "wave" ? 2 : options.Mode == "chain" ? 1 : 0), IntPtr.Zero);
+                N.SetWindowText(_controls[33], options.Chain);
+                N.SendMessage(_controls[34],0xF1,new IntPtr(options.ExperimentalWorkStealing?1:0),IntPtr.Zero);
+                N.SendMessage(_controls[57],0xF1,new IntPtr(options.GpuAssist && search.GpuSupported ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[63],0xF1,new IntPtr(options.TryWallclips ? 1 : 0),IntPtr.Zero);
+                foreach(var setting in new[]{(50,options.UseFrameTarget),(53,options.SecondsPerCheckpoint),(54,options.UseCheckpointLookahead)})N.SendMessage(_controls[setting.Item1],0xF1,new IntPtr(setting.Item2?1:0),IntPtr.Zero);
+                N.SetWindowText(_controls[52],options.FrameAllowance.ToString(CultureInfo.InvariantCulture));N.SetWindowText(_controls[55],options.CheckpointLookaheadFrames.ToString(CultureInfo.InvariantCulture));
+                N.SetWindowText(_controls[65],options.CheckpointArrivals.ToString(CultureInfo.InvariantCulture));
+                ShowInputChain();
+            }
+            Text(62, UnlockText(snapshot));
+            Text(15,options.Checkpoints.Length==0?"Place a finish point on the checkpoint map.":options.Checkpoints.Length+" checkpoints. Last point is the finish.");
+            Text(5,Checked(50)?"Target frames":"Maximum frames");Text(7,Checked(53)?"Seconds per checkpoint":"Search time (seconds)");
+            string progress = search.Busy ? "  |  " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s elapsed" : "";
+            Text(66, result.Status + progress);
+            bool staged = options.SecondsPerCheckpoint && !search.ImprovingRoute;
+            int savedFrames = result.ImprovementBaselineFrames - result.BestFrames;
+            string comparison = result.ImprovementBaselineFrames > 0 && result.BestFrames >= 0
+                ? "\r\nSelected " + result.ImprovementBaselineFrames + " frames | Result " + result.BestFrames + " frames | Saved " +
+                    savedFrames + " frames (" + (savedFrames / (double)snapshot.Fps).ToString("0.000", CultureInfo.InvariantCulture) + " s)" : "";
+            Text(30, "Status: " + result.Status + "\r\n" +
+                "Checkpoints " + result.CheckpointsReached+" / "+(options.Checkpoints.Length==0?1:options.Checkpoints.Length)+" | "+
+                "Depth " + result.Depth + " / " + options.FrameLimit + " frames"+(options.UseFrameTarget?" (target "+options.Horizon+")":"")+" | Evaluations " + result.Evaluated + " | Simulated frames " + result.SimulatedFrames +
+                "\r\nElapsed " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s | Search budget " + (staged?options.Seconds*Math.Max(1,result.CheckpointCount):options.Seconds) + " s | PUs " + result.Pus + " | Unsupported rollouts " + result.Unsupported +
+                (staged?"\r\n"+(result.ActiveCheckpoint==0&&result.Finished?"Route complete":"Point "+result.ActiveCheckpoint+" / "+result.CheckpointCount)+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+options.Seconds+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
+                (staged&&options.UseCheckpointLookahead?"\r\nLookahead work "+result.LookaheadSimulatedFrames+" frames | Score "+(result.BestScore==double.MaxValue?"--":result.BestScore.ToString("0.0",CultureInfo.InvariantCulture))+(result.LookaheadDistance==double.MaxValue?"":" | Next distance "+result.LookaheadDistance.ToString("0.0",CultureInfo.InvariantCulture)):"")+
+                (result.Seconds > 0 ? " | " + (result.SimulatedFrames / result.Seconds).ToString("0", CultureInfo.InvariantCulture) + " sim frames/s" : "") +
+                "\r\nBest " + (result.BestFrames < 0 ? "--" : result.BestFrames + " frames") + " | Nearest " + (result.NearestDistance == double.MaxValue ? "--" : result.NearestDistance.ToString("0.0", CultureInfo.InvariantCulture)) +
+                " | " + result.Verification + (search.Preview ? " | Native frame " + snapshot.Cursor + " / " + (options.StartFrame + result.Inputs.Length) : "") +
+                (result.ChainCombinations > 0 ? "\r\nChain combinations: up to " + result.ChainCombinations : "") +
+                comparison +
+                (options.TryWallclips ? "\r\nWallclip trials " + result.WallclipTrials : "") +
+                (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Plateau changes " + result.PlateauDrifts + " | Cached states " + result.StateHits + " / replays " + result.StateReplays :
+                 result.Algorithm=="beam" ? "\r\nArchive cells " + result.ArchiveCells + " | Refinements " + result.Refinements + " | Splices " + result.Splices +
+                    "\r\nSnapshot hits " + result.StateHits + " | Restored frames " + result.ReplayFrames + " | Cache " + (result.CacheBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB" +
+                    "\r\nScheduling: " + result.Scheduling + " | Tasks " + result.WorkerTasks + " | Stolen " + result.StolenTasks : "") +
+                (string.IsNullOrEmpty(result.GpuStatus) ? "\r\nGPU Assist | " + search.GpuCompatibility :
+                    "\r\nGPU Assist | " + result.GpuStatus + " | Screened " + result.GpuRollouts + " | CPU checks " + result.GpuProposals) +
+                "\r\n" + result.Message);
+            Text(31, _localError.Length > 0 ? _localError : snapshot.Error);
+            N.EnableWindow(_controls[26], search.CanStart&&options.Checkpoints.Length>0); N.EnableWindow(_controls[28], !search.Busy && !search.Preview && result.Inputs.Length > 0);
+            N.EnableWindow(_controls[29], search.CanAccept);
+            foreach (int id in new[] { 3, 4, 6, 8, 10, 14, 21, 22, 23, 24, 32, 33, 34,50,53 })
+                N.EnableWindow(_controls[id], !search.Busy && !search.Preview);
+            bool editable=!search.Busy&&!search.Preview;
+            foreach (var control in UpgradeControls) N.EnableWindow(_controls[control.Id], editable);
+            int mode = N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            bool beam = mode == 0;
+            N.EnableWindow(_controls[63], editable && WallclipAvailable(mode));
+            if (!search.GpuSupported && Checked(57))
+                N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[57], editable && beam && search.GpuSupported);
+            N.EnableWindow(_controls[52],editable&&Checked(50));N.EnableWindow(_controls[54],editable&&Checked(53));N.EnableWindow(_controls[55],editable&&Checked(53)&&Checked(54));
+            N.EnableWindow(_controls[65],editable&&Checked(53));
+        }
+        private bool WallclipAvailable(int mode) => mode != 1 && Checked(21) && _channel.Latest.Search.GameCodeAvailable;
+
+        private void RefreshRoutes(SearchView search)
+        {
+            var combo = _controls[74];
+            var routes = search.Result.Routes;
+            if (!ReferenceEquals(routes, _listedRoutes))
+            {
+                _listedRoutes = routes;
+                N.SendMessage(combo, 0x14B, IntPtr.Zero, IntPtr.Zero);
+                for (int i = 0; i < routes.Length; i++)
+                {
+                    var route = routes[i];
+                    string name = route.Winner ? "Winner" : route.SelectedSeed ? "Original selection" : "Run " + (i + 1);
+                    N.SendText(combo, 0x143, IntPtr.Zero, $"{name} · {route.Frames} frames · {route.Checkpoints}/{search.Result.CheckpointCount} checkpoints");
+                }
+                N.SendMessage(combo, 0x14E, new IntPtr(routes.Length == 0 ? -1 : 0), IntPtr.Zero);
+            }
+            int selected = N.SendMessage(combo, 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            bool hasInputs = selected >= 0 && selected < routes.Length && (routes[selected].Winner || routes[selected].Inputs?.Length > 0);
+            N.EnableWindow(_controls[75], search.CanStart && search.Result.Finished && hasInputs);
+        }
+
+        private string UnlockText(Snapshot snapshot)
+        {
+            if (!SearchFiles.TryInt(Text(3), 0, snapshot.Frames, out int frame)) return "";
+            var search = snapshot.Search;
+            bool atCursor = frame == snapshot.Cursor && search.CurrentUnlocks.HasValue;
+            var unlocks = atCursor ? search.CurrentUnlocks : frame == search.CapturedStartFrame ? search.StartingUnlocks : null;
+            if (!unlocks.HasValue) return "Start-frame unlocks are read when search starts.";
+            var state = unlocks.Value;
+            var labels = new List<string> { "Jump" };
+            if ((state.Abilities & SearchAbilities.AirJump) != 0) labels.Add("Air jumps ×" + state.MaxAirJumps);
+            if ((state.Abilities & SearchAbilities.Dash) != 0) labels.Add("Dashes ×" + state.MaxDashes);
+            if ((state.Abilities & SearchAbilities.WallJump) != 0) labels.Add("Wall jump");
+            foreach (var control in UpgradeControls)
+                if ((state.Upgrades & control.Upgrade) != 0) labels.Add(control.Label);
+            if (state.Light) labels.Add("Player light");
+            if (state.Teleporters) labels.Add("Teleporters (playback only)");
+            return (atCursor ? "Unlocked at frame " : "Unlocked at last search start, frame ") + frame + " · " + string.Join(", ", labels);
+        }
+
+        public void Dispose()
+        {
+            _map?.Dispose();_map=null;
+            if (_handle != IntPtr.Zero) N.DestroyWindow(_handle);
+            if (_className != null) { N.UnregisterClass(_className, N.GetModuleHandle(null)); _className = null; }
+            _theme.Dispose();
+        }
+    }
+}

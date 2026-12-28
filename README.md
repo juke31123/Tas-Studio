@@ -10,17 +10,17 @@ See [section-search release scope](docs/SECTION-SEARCH-RELEASE.md) and
 
 TAS authoring tools for **IGTAP: an Incremental Game That's Also a Platformer**, using the Recharge mod loader.
 
-Author: **Juke**. Current version: **0.20.4**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
+Author: **Juke**. Current version: **0.22.0**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
 
 ## Features
 
 - **In-game trajectory preview:** enable **Preview > Show in-game trajectory** in the controls window while paused. A private game-code simulation holds the current inputs, draws a cyan path and white next-frame cross, and supplies the next-frame stats. Length is configurable from 1 to 2,000 TAS frames. Unsupported interactions stop the forecast. See [preview controls and limits](docs/TRAJECTORY.md).
-- **Custom maps and VMAN:** Navigator maps are detected while Create New Tas is open. Record and replay from their main spawn with selected abilities, Normal/Timed VMAN/VMAN practice mode and the chosen FPS. Windows identify the map actually loaded; bruteforce captures its current geometry and verifies its identity. Unsupported custom interactions remain guarded. See [custom-map controls and limits](docs/CUSTOM-MAPS.md).
+- **Custom maps and VMAN:** Navigator maps are detected while Create New Tas is open. Record and replay from their main spawn with selected abilities, Normal/Timed VMAN/VMAN practice mode and the chosen FPS. Windows identify the map actually loaded; Path finder captures its current geometry and verifies its identity. Unsupported custom interactions remain guarded. See [custom-map controls and limits](docs/CUSTOM-MAPS.md).
 - The in-game **Mods** entry and Tas Studio menu title show the installed version, shared with the loader and desktop labels.
 - **Compact run files** save input changes with explicit start frames/durations, checked against the total frame count. Related state values are grouped, movement/world changes are stored and the starting-world witness is compressed. Inputs, per-frame movement hashes, timing and replay checks remain intact. See [file storage](docs/FILE-STORAGE.md).
-- **Checkpoint map** in Bruteforce: place and drag numbered circular goals, middle-drag to pan, edit coordinates/radii and reorder points. Beam, Wave and chain searches retain ordered checkpoint progress in every branch and offer whole-route or per-checkpoint time budgets with optional lookahead. Native playback must visit every point in order and finish at the last before acceptance.
+- **Checkpoint map** in Path finder: place and drag numbered circular goals, middle-drag to pan, edit coordinates/radii and reorder points. Beam, Wave and chain searches retain ordered checkpoint progress in every branch and offer whole-route or per-checkpoint time budgets with optional lookahead. Native playback must visit every point in order and finish at the last before acceptance.
 - Local **CashPerLoop** single purchases are supported by the game-code search, with native currency, price, cooldown and local-upgrade witnesses. Other upgrades, buy-max and Vman purchases remain guarded until validated.
-- Dedicated **Bruteforce** window: choose a start frame, goal point/radius and allowed abilities, then use **Beam search** or **Wave search**. An optional **Exhaustive input chain** mode times a prescribed action sequence. Progress includes archive cells, splices, plateau changes and cached-state replays. Optional frame targets allow a configurable overrun (default 1000 frames). Goal placement happens in the checkpoint map. **Native verification required.** See [coverage and controls](docs/BRUTEFORCE.md).
+- Dedicated **Path finder** window: choose a start frame, goal point/radius and allowed abilities, then use **Beam search** or **Wave search**. An optional **Exhaustive input chain** mode times a prescribed action sequence. Progress includes archive cells, splices, plateau changes and cached-state replays. Optional frame targets allow a configurable overrun (default 1000 frames). Goal placement happens in the checkpoint map. **Native verification required.** See [coverage and controls](docs/PATH-FINDER.md).
 - **Beam search** keeps diverse reachable states, explores mixed input holds including single frames, and automatically improves found routes with cuts, retiming and splices for the remaining search budget. Shortening passes restart whenever the best route improves; exhausted branches trigger further exploration. Dedicated workers reuse their own native snapshots; progress reports cache and refinement work without re-simulating the preview.
 - Optional **Experimental work stealing (Beam only)** lets idle workers take queued branches while preserving private worlds and snapshots. Affinity remains the default. More threads can increase reconstruction costs; compare on the current section.
 - Desktop stats sample at the display's 10 Hz cadence, timeline pages use direct indexing, world checks reuse per-capture paths, saves stream JSON, and repeated frame steps coalesce automatic profiler writes. Replay witnesses and explicit Save edits remain intact.
@@ -59,7 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -ManagedDir "C:\
 
 Use `-Offline` after downloading Harmony. To use an existing dependency without downloading it, supply both `-HarmonyPath` (the net472 fat-build DLL) and `-HarmonyLicensePath` (its LICENSE file).
 
-For the portable player release, also pass `-PortableBruteforce -UpstreamRoot
+For the portable player release, also pass `-PortablePathFinder -UpstreamRoot
 "C:\path\to\IGTAPTasMod"` with the reference checkout pinned as described in
 [simulator development](docs/SIMULATOR-DEVELOPMENT.md). This builds both tools
 with bundled .NET runtimes and excludes the generated game assembly. The default

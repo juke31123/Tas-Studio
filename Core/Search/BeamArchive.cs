@@ -54,7 +54,6 @@ namespace Igtap.Tas.Core.Search
             private readonly int _capacity, _width;
             private int _count;
             internal int Cells => _cells.Count;
-            internal int Pending => _cells.Values.Sum(c => c.Entries.Count(e => !e.Expanded));
             internal Archive(SearchJob job)
             {
                 _job = job;
@@ -94,7 +93,12 @@ namespace Igtap.Tas.Core.Search
                     bool newMotion = !cell.Entries.Any(e => e.Variant.SameMotion(variant));
                     var replaceable = newMotion ? cell.Entries.Where(e => cell.Entries.Count(o => o.Variant.SameMotion(e.Variant)) > 1).ToArray() : cell.Entries.ToArray();
                     if (replaceable.Length == 0) replaceable = cell.Entries.ToArray();
-                    var worst = replaceable.OrderByDescending(e => Retention(e.Node)).ThenByDescending(e => e.Node.Id).First();
+                    // Keep the quickest arrival available for a later splice
+                    // while the other slots retain movement and phase variants.
+                    var quickest = cell.Entries.Aggregate((a, b) => a.Node.Depth <= b.Node.Depth ? a : b);
+                    var worst = replaceable.Where(e => e != quickest || node.Depth < quickest.Node.Depth)
+                        .OrderByDescending(e => Retention(e.Node)).ThenByDescending(e => e.Node.Id).FirstOrDefault();
+                    if (worst == null) return;
                     if (!newMotion && Retention(node) >= Retention(worst.Node)) return;
                     cell.Entries.Remove(worst); _count--;
                 }
@@ -109,17 +113,19 @@ namespace Igtap.Tas.Core.Search
                 { if (_count <= _capacity) break; entry.Cell.Entries.Remove(entry); _count--; }
                 foreach (var key in _cells.Where(p => p.Value.Entries.Count == 0).Select(p => p.Key).ToArray()) _cells.Remove(key);
             }
-            internal List<Node> Select(int count, int round, int beforeFrame)
+            internal List<Node> Select(int count, int round, int beforeFrame, bool improving)
             {
+                double frameCost = improving ? Math.Max(.05, _job.Parameters.RunSpeed * 10 / _job.Fps) * .55 : 0;
                 double Priority(Entry e)
                 {
                     var n = e.Node; var p = n.State.Player;
+                    double time = n.Depth * frameCost;
                     switch (round % 4)
                     {
-                        case 1: return e.Cell.Expansions * _cellSize * 2 + n.Score * .15 + n.Depth * .01;
-                        case 2: return n.Score - Math.Sqrt(p.Velocity.X * p.Velocity.X + p.Velocity.Y * p.Velocity.Y) * .06;
-                        case 3: return n.Score * .4 + n.Depth * .15;
-                        default: return n.Score;
+                        case 1: return e.Cell.Expansions * _cellSize * 2 + n.Score * .15 + n.Depth * .01 + time * .15;
+                        case 2: return n.Score + time - Math.Sqrt(p.Velocity.X * p.Velocity.X + p.Velocity.Y * p.Velocity.Y) * .06;
+                        case 3: return n.Score * .4 + n.Depth * .15 + time * .4;
+                        default: return n.Score + time;
                     }
                 }
                 var ordered = _cells.Values.SelectMany(c => c.Entries).Where(e => !e.Expanded && e.Node.Depth < beforeFrame)

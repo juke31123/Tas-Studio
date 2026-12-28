@@ -1,4 +1,40 @@
-# Bruteforce window (0.17.0)
+# Path finder window
+
+**Search setup** contains the start frame, checkpoint map, algorithm and search
+limits. **Advanced options** holds movement permissions, checkpoint scoring,
+and CPU and GPU settings. **Results** shows progress and copyable search details.
+The search and verification buttons are available from every page. Hover over
+a control for an explanation.
+
+## Improve Run
+
+When a search finishes, select a run on **Results** or the **Checkpoint map**
+and click **Improve Run**. Choose Beam or Wave and set the time budget in
+**Search setup**. The new pass starts from the selected inputs and uses one
+budget across the full checkpoint route, including routes found with separate
+checkpoint budgets. Keep the original start, frame limits, and movement options.
+
+Results compare the selected and candidate lengths in TAS frames and seconds.
+A completed selection is retained when the pass finds no faster route. Faster
+candidates require **Verify in game**. Select a result again to run another pass,
+or click **Use verified route** and then **Save edits** to apply it to the TAS.
+
+## Beam and Wave comparison
+
+Matching game-code jobs used two workers, nine seconds per solve, and the same
+start, abilities, and seed inputs. On a five-checkpoint course at 144 FPS, the
+original Beam kept the 241-frame seed. The new Beam found a 224-frame route
+that visited all five points in native replay. Wave produced 224–235 frame
+routes across the same test. Both solvers found a 74-frame route on the
+unseeded wallclip fixture.
+
+Beam previously spent its early refinement trials on fixed sweeps. Short
+budgets could expire before it tried splices or shorter changes around input
+edges. Beam now interleaves those trials with hold shortening and analog
+steering changes, explores multi-action bursts during the main search, and
+gives faster arrivals more weight once a complete route is available. The
+archive keeps the quickest arrival in each cell alongside movement variants.
+Route quality still depends on the map, the inputs, and the budget.
 
 Version 0.18.0 supports sections in configured Navigator maps and captures the
 native VMAN timer. See [custom-map support and numeric limits](CUSTOM-MAPS.md).
@@ -10,13 +46,13 @@ See [upgrade-box coverage](UPGRADE-BOXES.md).
 
 ## Ability controls
 
-The Bruteforce window shows unlocks and dash and air-jump capacity at the
+The Path finder window shows unlocks and dash and air-jump capacity at the
 selected start frame. If that frame differs from the current TAS cursor, the
 game reconstructs it when you start the search.
 
-The **Allowed abilities** checkboxes include Omni dash, Block swap, Refill
+The **Allowed abilities** checkboxes under **Advanced options** include Omni dash, Block swap, Refill
 orbs, and Zippers alongside the basic movement controls. Set initial unlocks
-in **Create New Tas** or earn them in the recorded prefix. Checked abilities
+in **Create New TAS** or earn them in the recorded prefix. Checked abilities
 can also be earned during the search. Unchecking Omni dash excludes vertical
 and diagonal dashes. If dashing swaps blocks in the level, unchecking Block
 swap excludes that dash. Refill orbs refers to the native map objects, and
@@ -24,12 +60,32 @@ the Zippers checkbox controls new zipper contacts within the searched section.
 Player light is shown as an unlock. Teleporter contacts remain outside
 the supported search mechanics.
 
+## Wallclip trials
+
+In **Advanced options**, enable **Try wallclips** with **Jump** checked in Beam or Wave search. The solver
+looks for reachable walls on either side, including above the player. It can
+line up or jump toward a wall from the ground, turn away, then turn back and
+press Jump. It can also pass below an overhang and turn back into its far side,
+or try a short turn when the player is already airborne beside a wall. The trials
+vary turn and jump timing at the TAS's recording FPS. The game-code simulator
+decides whether the hitbox position allows a jump. Routes contain ordinary stick
+and jump inputs and go through in-game verification.
+
+The checkbox adds targeted trials. With it off, search still uses the standard
+game physics and can encounter a wallclip through ordinary inputs. Exhaustive
+input-chain mode evaluates the specific inputs and hold lengths you supply.
+
 ## Numbered checkpoints
 
-Open **Checkpoint map...** in the Bruteforce window while paused. **Refresh map**
+Open **Checkpoint map...** in the Path finder window while paused. **Refresh map**
 captures the currently loaded collider outlines; this is a frozen planning map,
 not a prediction of future moving objects. Blue outlines are solids, red are
 hazards and amber marks other interactions. The player is the cross.
+
+Select a search route on the right to draw its trajectory. The winner appears
+first, followed by routes ranked by checkpoints reached and closest distance
+to the next checkpoint. A red circle marks a route that stopped at an
+unsupported interaction. Use **Verify in game** to verify the winner.
 
 Click empty map space to append a checkpoint; the list number is the required
 visit order. Drag an existing numbered point to move it. Release inside the map
@@ -51,8 +107,10 @@ All three search modes carry the next required checkpoint in each trajectory,
 branch snapshot and archive state. Touching point 3 before point 2 does not count;
 it must be visited again after point 2. Overlapping consecutive circles may count
 on the same movie-frame boundary. By default, a search optimizes the whole route
-in one time budget. Optional per-checkpoint budgets commit one arrival at a time,
-retaining its velocity, input history, resources and full simulated world state.
+in one time budget. Optional per-checkpoint budgets carry distinct arrivals
+into the next leg, retaining velocity, inputs, resources and simulated world state.
+Beam and Wave use the captured geometry to prioritize detours around obstacles.
+Only the simulator can decide whether a route is traversable.
 Progress reports the furthest ordered checkpoint count.
 This remains a budgeted search for the best candidate found, not a proof of the
 globally fastest route. Native verification checks each movie-frame endpoint,
@@ -60,20 +118,22 @@ requires every checkpoint in order and a living player inside the final circle.
 
 ## Frame targets, checkpoint budgets and lookahead
 
-- **Frame target**, beside **Maximum frames**, treats that number as a target and
-  enables **Extra frames allowed** (default **1000**). The hard ceiling is target
+- **Allow extra frames** switches **Maximum frames** to a target and enables
+  **Extra frames allowed** in **Advanced options** (default **1000**). The hard ceiling is target
   plus allowance, across the complete section. Shorter valid routes remain better;
   reaching the target is not a requirement. With the toggle off, the original
   maximum is the hard limit. The combined ceiling is at most 20,000 frames.
-- **Per checkpoint**, beside search seconds, gives each remaining checkpoint that
+- **Time per checkpoint** gives each remaining checkpoint that
   many seconds. Four pending checkpoints at 60 seconds receive up to 240 seconds
-  of search time, plus setup and selected-route reconstruction. At each deadline,
-  the best arrival is chosen and the next stage starts with a fresh timer. If a
-  stage finds no arrival, the search ends without an acceptable partial candidate.
+  of search time, plus setup and route reconstruction. Set **Routes kept per point** to
+  retain between 1 and 8 distinct states when a checkpoint's time expires.
+  These states share the next checkpoint's budget. A stage can retain useful
+  alternatives with different velocity, facing, resources or PU timing. If a
+  stage finds no arrival, the best partial routes are still visible on the map.
   Cancellation leaves the source movie unchanged. Already-reached/overlapping
   checkpoints need no extra stage. Finite input-chain enumeration can finish early
   once every combination has been tried; the chain is applied anew at each stage.
-- **Lookahead frames** is available only with per-checkpoint time enabled. Set X
+- **Score with lookahead** is available only with per-checkpoint time enabled. Set X
   to test up to X more frames after each arrival toward the next circle. Workers
   compare holding current controls, steering toward the next point, and coasting.
   The score combines arrival frames, preview frames and remaining distance
@@ -86,7 +146,7 @@ requires every checkpoint in order and a living player inside the final circle.
 
 These controls work with Beam, Wave and exhaustive input-chain search. Progress
 includes the current checkpoint, its timer, committed frames and lookahead work.
-Whole-route search remains available by leaving **Per checkpoint** off.
+Leave **Time per checkpoint** off to use one budget for the whole route.
 
 ## CashPerLoop purchases
 
@@ -99,17 +159,17 @@ upgrade types still stop unsupported rollouts. A blocked rollout is not an actua
 failed in-game purchase; its reason appears in the search report. Older captures
 without purchase witnesses need recapturing through the updated mod.
 
-Open **Studio > Run > Open Bruteforce window** during a paused recording or replay.
+Open **Studio > Run > Path finder** during a paused recording or replay.
 The controls run in a third native window inside IGTAP. Search evaluation runs
 outside Unity. The portable release includes a self-contained game-code host in
-`Bruteforce/Host`, automatically prepared from the installed game on first search.
+`PathFinder/Host`, automatically prepared from the installed game on first search.
 It takes priority over a saved development registration. It requires neither an
 SDK nor a separate runtime. An explicit `TAS_STUDIO_ENGINE_HOST` environment
 override still takes priority for development. Missing, altered or incompatible
 portable files report an error rather than silently using the approximate solver.
 See [host setup and validation](SIMULATOR-DEVELOPMENT.md).
 
-Development packages without `Bruteforce` use `Solver/TasStudio.Solver.exe` and
+Development packages without `PathFinder` use `Solver/TasStudio.Solver.exe` and
 need .NET 10, unless a game-code host is registered. Install the whole package.
 The scope is section search: start frame, goal point/radius and ability limits.
 Continue authoring from the accepted endpoint; input chains are optional. See
@@ -159,11 +219,11 @@ development. Selecting the archive option never silently falls back to beam.
 4. Click **Start search**. If necessary, the mod reconstructs the selected start
    using the original movie prefix. The game then stays paused while the external
    worker searches. Existing future inputs remain available as a seed and backup.
-5. A candidate is **unverified**. Click **Verify candidate in game** to replay the
+5. A candidate is **unverified**. Click **Verify in game** to replay the
    original prefix and candidate at the movie FPS. The native player must reach
    the goal alive; observed resource consumption also rejects disabled air-jump,
    wall-jump or dash use. The temporary verification movie cannot overwrite the TAS.
-6. **Accept result as draft** stages the replacement from Start frame onward.
+6. **Use verified route** stages the replacement from Start frame onward.
    **Save edits** in the Frame Editor applies it, removes the old suffix, rebuilds
    the changed recording and saves it. Undo/Redo and draft recovery remain available.
    **Cancel / discard preview** restores the original inputs and reconstructs their
@@ -232,7 +292,7 @@ and in-game verification is still required. The screening model approximates
 run, jump, wall jump and dash movement. Terrain, triggers and moving objects are
 handled during the CPU checks.
 
-Opening Bruteforce runs a short compatibility check in the background. The
+Opening Path finder runs a short compatibility check in the background. The
 checkbox stays disabled until the worker has compiled and run the actual Beam
 kernel on an OpenCL GPU. The status shows the compatible GPU or the reason the
 check failed. The portable check works before the simulator's first-use setup.

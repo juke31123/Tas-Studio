@@ -73,15 +73,15 @@ namespace Igtap.Tas.Runtime
         private static void RefillUsed(Movement __0)
         {
             var session = Session;
-            if (session?.Search?.Verifying == true && __0 == session.Adapter.Player)
-                session.Search.ObserveUpgradeUse(SearchUpgrades.RefillOrbs, "Refill orbs are disabled for this search.");
+            if (session?.PathFinder?.Verifying == true && __0 == session.Adapter.Player)
+                session.PathFinder.ObserveUpgradeUse(SearchUpgrades.RefillOrbs, "Refill orbs are disabled for this search.");
         }
 
         private static void PlatformContact(PlatformMover __instance, Collision2D __0)
         {
             var session = Session;
-            if (session?.Search?.Verifying == true && __0.gameObject == session.Adapter.Player.gameObject && SearchAbilityState.IsZipper(__instance))
-                session.Search.ObserveUpgradeUse(SearchUpgrades.Zippers, "Zippers are disabled for this search.");
+            if (session?.PathFinder?.Verifying == true && __0.gameObject == session.Adapter.Player.gameObject && SearchAbilityState.IsZipper(__instance))
+                session.PathFinder.ObserveUpgradeUse(SearchUpgrades.Zippers, "Zippers are disabled for this search.");
         }
 
         private static bool AllowTick(object __instance, MethodBase __originalMethod)
@@ -93,7 +93,7 @@ namespace Igtap.Tas.Runtime
             // native Update position, including while game timeScale is zero.
             if (__instance is pauseMenuScript && __originalMethod.Name == "Update") _menuUpdate = true;
             if (__instance is Movement && __originalMethod.Name == "FixedUpdate")
-            { s.CountFixedTick(); if (s.Search?.Verifying == true) s.Search.ObserveResources(); }
+            { s.CountFixedTick(); if (s.PathFinder?.Verifying == true) s.PathFinder.ObserveResources(); }
             return true;
         }
         private static Exception MenuUpdateFinished(Exception __exception) { _menuUpdate = false; return __exception; }
@@ -251,7 +251,7 @@ namespace Igtap.Tas.Runtime
         {
             if (!OwnsTimers(__instance)) return;
             Session.MovementTimers.NativeCalled(__instance, __originalMethod.Name);
-            if (Session.Search?.Verifying == true) Session.Search.ObserveResources();
+            if (Session.PathFinder?.Verifying == true) Session.PathFinder.ObserveResources();
         }
         private static void CancelMovement(MonoBehaviour target, string method)
         {

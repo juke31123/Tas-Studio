@@ -73,7 +73,7 @@ namespace Igtap.Tas.Runtime
         public DraftJournal Journal { get; }
         public RebuildCheckpoints Checkpoints { get; } = new RebuildCheckpoints();
         public ReplayAudit Audit { get; }
-        public BruteforceController Search { get; }
+        public PathFinderController PathFinder { get; }
         private Movie _searchOriginal;
         private bool _searchOriginalDirty, _searchReturnRecording, _searchSeek, _searchMustRebuild;
         public bool SearchPreview => _searchOriginal != null;
@@ -183,7 +183,7 @@ namespace Igtap.Tas.Runtime
             _profileDirectory = System.IO.Path.Combine(host.ModDataDir(modId), "performance");
             Journal = new DraftJournal(System.IO.Path.Combine(host.ModDataDir(modId), "recovery"));
             Audit = new ReplayAudit(this);
-            if(enableSearch) Search = new BruteforceController(this, host.ModDataDir(modId));
+            if(enableSearch) PathFinder = new PathFinderController(this, host.ModDataDir(modId));
             SceneManager.sceneLoaded += SceneLoaded;
         }
         // UI requests are serialized at the loop boundary, never from OnGUI mid-frame.
@@ -289,7 +289,7 @@ namespace Igtap.Tas.Runtime
             var replay = ValidatePlayback(original, frame);
             _searchReturnRecording = Mode == SessionMode.Recording;
             Release(); Movie = original; _seek = frame; _seekBranch = false; _searchSeek = true;
-            Begin(true, replay.Start, replay.Notice); Status = "Preparing brute-force start at frame " + frame + "." + _replayNotice;
+            Begin(true, replay.Start, replay.Notice); Status = "Preparing Path finder start at frame " + frame + "." + _replayNotice;
         }
         internal void ContinueSearchPreparation(int frame)
         {
@@ -304,7 +304,7 @@ namespace Igtap.Tas.Runtime
             var original = Movie; bool dirty = Dirty;
             _searchReturnRecording = Mode == SessionMode.Recording;
             Release(); _searchOriginal = original; _searchOriginalDirty = dirty;
-            Movie = candidate; Begin(true, replay.Start, replay.Notice); Status = "Verifying brute-force candidate in the native game." + _replayNotice;
+            Movie = candidate; Begin(true, replay.Start, replay.Notice); Status = "Verifying Path finder candidate in the native game." + _replayNotice;
         }
         internal void RestoreSearchOriginal(Movie original)
         {
@@ -318,8 +318,11 @@ namespace Igtap.Tas.Runtime
         }
         internal void DiscardSearchPreview(Movie original)
         {
+            int target = Math.Min(Cursor, original.Frames.Count);
             RestoreSearchOriginal(original);
-            ApplyTimelineEdit(original.CopyForEdit(), 0);
+            PrepareSearchStart(original, target);
+            _searchMustRebuild = false;
+            UseTimelineInput = true;
         }
         internal void PauseSearchOperation()
         {
@@ -484,7 +487,7 @@ namespace Igtap.Tas.Runtime
                 if (!Adapter.IsAlive) throw new InvalidOperationException("Player was replaced or disabled during the movie.");
                 if (Mode == SessionMode.Complete || Mode == SessionMode.Desync) return;
                 _fixedTicks = 0; _frameOpen = true;
-                if (Search?.Verifying == true) Search.ObserveResources();
+                if (PathFinder?.Verifying == true) PathFinder.ObserveResources();
                 _clock.BeginFrame();
                 MovementTimers.Advance(Time.deltaTime);
             }
@@ -596,7 +599,7 @@ namespace Igtap.Tas.Runtime
                             Dirty = true;
                         }
                         Cursor++;
-                        Search?.ObserveFrame();
+                        PathFinder?.ObserveFrame();
                         FrameCompleted?.Invoke();
                         if (world != null) Checkpoints.Remember(Cursor, world);
                         if (_stepPu)
@@ -636,7 +639,7 @@ namespace Igtap.Tas.Runtime
                 Performance.Observe(Time.realtimeSinceStartupAsDouble, Mode.ToString(), FileName, Cursor, Movie.FrameRate,
                     PuCount, Frozen, Speed, Application.targetFrameRate, QualitySettings.vSyncCount,
                     PreviewTimeScale, Application.isFocused);
-                Search?.Tick(Time.realtimeSinceStartupAsDouble);
+                PathFinder?.Tick(Time.realtimeSinceStartupAsDouble);
             }
         }
         // Installed immediately before ScriptRunBehaviourUpdate, after Unity's
@@ -732,7 +735,7 @@ namespace Igtap.Tas.Runtime
             {
                 _searchSeek = false; _playing = !_searchReturnRecording;
                 Mode = _searchReturnRecording ? SessionMode.Recording : Cursor < Movie.Frames.Count ? SessionMode.Playback : SessionMode.Complete;
-                PauseNow(); Status = "Brute-force start reconstructed at frame " + Cursor + "."; return;
+                PauseNow(); Status = "Path finder start reconstructed at frame " + Cursor + "."; return;
             }
             if (_rebuildingEdit)
             {
@@ -787,7 +790,7 @@ namespace Igtap.Tas.Runtime
         }
         public void Stop()
         {
-            Search?.Cancel();
+            PathFinder?.Cancel();
             _searchMustRebuild = false;
             if (_searchOriginal != null) { Movie = _searchOriginal; Dirty = _searchOriginalDirty; _searchOriginal = null; }
             RequireNoPendingEdits();
@@ -811,7 +814,7 @@ namespace Igtap.Tas.Runtime
         }
         public void Save()
         {
-            if (SearchPreview) throw new InvalidOperationException("Accept or cancel the brute-force preview before saving. The original TAS is preserved.");
+            if (SearchPreview) throw new InvalidOperationException("Accept or cancel the Path finder preview before saving. The original TAS is preserved.");
             RequireNoPendingEdits();
             if (Movie.StartState == null && Movie.Frames.Count == 0) throw new InvalidOperationException("There is no recording to save yet. Select a saved run below to load it.");
             FileName = MovieStore.NormalizeName(FileName); Movie.Name = FileName;
@@ -958,8 +961,8 @@ namespace Igtap.Tas.Runtime
         private void RequireIdle() { RequireNoPendingEdits(); if (Active) throw new InvalidOperationException("Stop the active session first."); }
         private void RequireRunning()
         {
-            if (SearchPreview || _searchMustRebuild || Search?.Busy == true)
-                throw new InvalidOperationException("Finish or cancel the brute-force operation before advancing the TAS.");
+            if (SearchPreview || _searchMustRebuild || PathFinder?.Busy == true)
+                throw new InvalidOperationException("Finish or cancel the Path finder operation before advancing the TAS.");
             if (Audit.Running) throw new InvalidOperationException("Replay verification controls transport. Stop to cancel it first.");
             RequireNoPendingEdits();
             if (!Active || (Mode != SessionMode.Recording && Mode != SessionMode.Playback)) throw new InvalidOperationException("Start a recording or playback first.");
@@ -995,7 +998,7 @@ namespace Igtap.Tas.Runtime
         public void Dispose()
         {
             Trajectory?.Dispose();
-            Search?.Dispose();
+            PathFinder?.Dispose();
             if (_searchOriginal != null) { Movie = _searchOriginal; Dirty = _searchOriginalDirty; _searchOriginal = null; }
             Audit.Cancel();
             SceneManager.sceneLoaded -= SceneLoaded;

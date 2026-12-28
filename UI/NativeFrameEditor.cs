@@ -21,6 +21,7 @@ namespace Igtap.Tas.UI
         private readonly Dictionary<int, IntPtr> _controls = new Dictionary<int, IntPtr>();
         private readonly List<IntPtr> _brushes = new List<IntPtr>();
         private readonly NativeTheme _theme = new NativeTheme();
+        private NativeTooltips _tooltips;
         private string _className, _localError = "", _pending = "";
         private IntPtr _handle, _font, _cellEdit;
         private IntPtr _bufferDc, _bufferBitmap, _originalBitmap;
@@ -60,12 +61,27 @@ namespace Igtap.Tas.UI
             _scale = Math.Max(1, N.GetDpiForWindow(_handle) / 96f);
             _theme.Scale(_scale);
             Add(1, "BUTTON", "Pause", 0); Add(2, "BUTTON", "Step", 0); Add(3, "BUTTON", "Undo", 0);
-            Add(4, "BUTTON", "Insert", 0); Add(5, "BUTTON", "Delete", 0); Add(6, "BUTTON", "Clear", 0);
+            Add(4, "BUTTON", "Insert", 0); Add(5, "BUTTON", "Delete", 0); Add(6, "BUTTON", "Clear inputs", 0);
             Add(7, "BUTTON", "Follow cursor", 3); Add(8, "EDIT", "0", 0x00800080); Add(9, "BUTTON", "Go to frame", 0);
             Add(10, "STATIC", "", 0); Add(11, "STATIC", "", 0);
             Add(12, "BUTTON", "Save edits", 0); Add(13, "BUTTON", "Discard", 0);
             Add(14, "BUTTON", "Step PU", 0);
             Add(15, "BUTTON", "Redo", 0); Add(16, "BUTTON", "Recover draft", 0);
+            _tooltips = new NativeTooltips(_handle, _controls,
+                (1, "Pause or resume the active recording or playback."),
+                (2, "Advance one recorded input frame while paused."),
+                (14, "Advance to the next physics update. This can step across more than one input frame."),
+                (3, "Undo the last timeline edit."),
+                (15, "Redo the edit that was undone."),
+                (4, "Insert blank frames before the selection, using the number of frames you selected."),
+                (5, "Delete the selected frames and close the gap."),
+                (6, "Clear the inputs of the selected frames and keep their positions in the TAS."),
+                (7, "Keep the current game frame centered in the list. Scrolling manually turns this off."),
+                (8, "Enter a recorded frame number to find it in the timeline."),
+                (9, "Scroll the list to the entered frame. This does not move the game."),
+                (12, "Apply the staged edits and rebuild the affected part of the TAS."),
+                (13, "Discard the staged edits and return to the saved inputs."),
+                (16, "Restore an available unsaved editing draft as pending changes."));
             N.SendMessage(_controls[7], 0xF1, new IntPtr(_follow ? 1 : 0), IntPtr.Zero);
             Fonts(); Layout(); Refresh();
             if (_visible) N.ShowWindow(_handle, 5);
@@ -81,7 +97,7 @@ namespace Igtap.Tas.UI
         }
         private void Fonts()
         {
-            _theme.Scale(_scale); _font = _theme.Mono;
+            _theme.Scale(_scale); _tooltips?.Scale(_scale); _font = _theme.Mono;
             foreach (var c in _controls.Values) N.SendMessage(c, 0x30, _theme.Normal, new IntPtr(1));
         }
         private void Layout()
@@ -91,7 +107,7 @@ namespace Igtap.Tas.UI
             int width = Width, button = (width - 32) / 8;
             Move(10, 16, 8, width - 32, 44);
             var toolbar = new[] { 1, 2, 14, 3, 15, 4, 5, 6 };
-            for (int i = 0; i < toolbar.Length; i++) Move(toolbar[i], 16 + button * i, 58, button - 4, 30);
+            for (int i = 0; i < toolbar.Length; i++) Move(toolbar[i], 16 + button * i + (i >= 3 ? 8 : 0), 58, button - (i == 7 ? 12 : 4), 30);
             Move(7, 16, 98, 120, 28); Move(8, 140, 98, 64, 28); Move(9, 212, 98, 100, 28);
             Move(12, 320, 98, 110, 28); Move(13, 438, 98, 90, 28); Move(16, 536, 98, width - 552, 28);
             Move(11, 16, Height - 65, width - 32, 58); UpdateScroll(); Invalidate();
@@ -109,6 +125,11 @@ namespace Igtap.Tas.UI
         private N.Rect Rect(int x, int y, int w, int h) => new N.Rect { Left = (int)(x * _scale), Top = (int)(y * _scale), Right = (int)((x + w) * _scale), Bottom = (int)((y + h) * _scale) };
         private void Move(int id, int x, int y, int w, int h) => N.MoveWindow(_controls[id], (int)(x * _scale), (int)(y * _scale), (int)(w * _scale), (int)(h * _scale), true);
         private void Invalidate() { if (_handle != IntPtr.Zero) N.InvalidateRect(_handle, IntPtr.Zero, false); }
+        private void InvalidateGrid()
+        {
+            var grid = Rect(16, GridY, Width - 32, Header + VisibleRows * RowHeight);
+            N.InvalidateRect(_handle, ref grid, false);
+        }
         public bool ProcessKey(ref N.Message message)
         {
             if (_cellEdit == IntPtr.Zero || message.Hwnd != _cellEdit || message.Id != 0x100) return false;
@@ -130,7 +151,7 @@ namespace Igtap.Tas.UI
                 switch (message)
                 {
                     case 0x10: _saveAfterCell = false; CancelStroke(); CloseCell(false); N.DestroyWindow(hwnd); return IntPtr.Zero;
-                    case 0x2: ReleaseBuffer(); _heading = _footer = _pauseLabel = _stepLabel = _puLabel = null; _handle = IntPtr.Zero; _controls.Clear(); _cellEdit = IntPtr.Zero; return IntPtr.Zero;
+                    case 0x2: _tooltips?.Dispose(); _tooltips = null; ReleaseBuffer(); _heading = _footer = _pauseLabel = _stepLabel = _puLabel = null; _handle = IntPtr.Zero; _controls.Clear(); _cellEdit = IntPtr.Zero; return IntPtr.Zero;
                     case 0x24:
                         var size = Marshal.PtrToStructure<N.MinMax>(lp); size.MinTrack.X = (int)(720 * _scale); size.MinTrack.Y = (int)(520 * _scale);
                         Marshal.StructureToPtr(size, lp, false); return IntPtr.Zero;
@@ -289,7 +310,7 @@ namespace Igtap.Tas.UI
         {
             if (_stroke || _cellEdit != IntPtr.Zero) return;
             _top = Math.Max(0, Math.Min(_snapshot?.Frames ?? 0, top)); _follow = false;
-            N.SendMessage(_controls[7], 0xF1, IntPtr.Zero, IntPtr.Zero); _channel.Page = _top; UpdateScroll(); Invalidate();
+            N.SendMessage(_controls[7], 0xF1, IntPtr.Zero, IntPtr.Zero); _channel.Page = _top; UpdateScroll(); InvalidateGrid();
         }
         private void UpdateScroll()
         {
@@ -299,6 +320,7 @@ namespace Igtap.Tas.UI
         }
         public void Refresh()
         {
+            _tooltips?.Refresh();
             if (_handle == IntPtr.Zero) return;
             var snapshot = _channel.Latest; if (snapshot == null) return;
             bool gridChanged = !SameGrid(_snapshot, snapshot);
@@ -331,8 +353,7 @@ namespace Igtap.Tas.UI
             if (gridChanged || oldTop != _top || oldAnchor != _anchor || oldEnd != _end)
             {
                 UpdateScroll();
-                var grid = Rect(16, GridY, Width - 32, Header + VisibleRows * RowHeight);
-                N.InvalidateRect(_handle, ref grid, false);
+                InvalidateGrid();
             }
         }
         private void SetLabel(int id, ref string previous, string value)

@@ -1,9 +1,32 @@
-# Tas Studio 0.20.4
+# Tas Studio 0.22.0
 
-The Bruteforce window shows which abilities are unlocked at the selected start
+Open **Path finder** from the desktop Controls window. **Improve Run** uses
+the selected result as a seed for another Beam or Wave pass. The results show
+any frame and time savings, and the original TAS stays available through the
+verification and edit workflow.
+
+Existing TAS files, keybinds, and engine registrations still work. New portable
+packages use the `PathFinder` folder. Studio also recognizes the previous
+portable folder layout when loading an existing installation.
+
+The in-game menu groups TAS files, playback, and Studio tools. The desktop
+Path finder window separates search setup, advanced options, and results. Hover
+over a control for help with its settings or actions.
+
+The checkpoint map shows the winning route and ranked alternatives, including
+where a trial stopped on an unsupported contact. Beam and Wave use captured map
+geometry to guide exploration. With per-checkpoint budgets, **Routes kept per point**
+controls how many distinct checkpoint arrivals can continue to the next leg.
+
+Enable **Try wallclips** in Path finder to have Beam and Wave set up wallclips
+from the ground or in the air. They can jump into position, cross underneath
+overhangs and vary turns and jump timing. Verify the route in IGTAP before
+accepting it.
+
+The Path finder window shows which abilities are unlocked at the selected start
 frame. Use **Allowed abilities** to control Omni dash, Block swap, Refill orbs,
 and Zippers. Beam search offers optional GPU Assist on compatible OpenCL
-hardware. See [Bruteforce controls](docs/BRUTEFORCE.md).
+hardware. See [Path finder controls](docs/PATH-FINDER.md).
 
 Use **Continue editing** from the mod settings after loading a TAS. Once the
 verified replay reaches the end, Studio opens in paused recording mode. Press
@@ -27,7 +50,7 @@ forecast on contact; unsupported affordable purchases still stop it. New
 snapshots include the mutable state of every upgrade box for validation.
 See [upgrade-box coverage and validation](docs/UPGRADE-BOXES.md).
 
-New in 0.19.8: the Controls, Frame Editor, Bruteforce and Checkpoint map windows
+New in 0.19.8: the Controls, Frame Editor, Path finder and Checkpoint map windows
 use the supplied Tas Studio icon. The icon is embedded in the mod DLL and scaled
 to the window's DPI for the title bar and Alt+Tab/taskbar. Native icon handles
 are released when the desktop windows are disposed.
@@ -88,7 +111,7 @@ set 1-2000 preview frames and click **Apply preview settings**. The default is
 280 frames. The cyan line holds the current controls; the white cross is the
 next frame. Next-frame stats use this same game-code simulation while enabled.
 The preview is off by default and needs the complete portable package. First
-use prepares the simulator from your installed game, as with Bruteforce.
+use prepares the simulator from your installed game, as with Path finder.
 See [accuracy, colors and snapshot limitations](docs/TRAJECTORY.md).
 
 New in 0.18.2: Beam automatically improves its best route for the remaining
@@ -98,7 +121,7 @@ cuts. Stop preserves a complete candidate already found; native verification
 is still required before acceptance.
 
 New in 0.18.1: Create New Tas detects installed/removed maps while its screen is
-open, preserving your selected map when the list changes. Studio, Bruteforce and
+open, preserving your selected map when the list changes. Studio, Path finder and
 the checkpoint-map window show the map Navigator actually loaded. Geometry is
 refreshed when a loaded scene changes, and captures reject a different map or
 map revision. Search jobs carry the map identity alongside the geometry.
@@ -106,7 +129,7 @@ map revision. Search jobs carry the map identity alongside the geometry.
 New in 0.18.0: installed Navigator maps appear as `Custom: <name>` in Create New
 Tas. Choose the main map spawn and the abilities you want. Recording and replay
 rebuild the selected map before frame zero; changed or missing map files are
-reported before playback. Bruteforce captures that map's live geometry. Keep
+reported before playback. Path finder captures that map's live geometry. Keep
 Navigator enabled and install the same map version on every playback machine.
 Create New Tas also offers Normal, Timed VMAN (configurable seconds) and VMAN
 practice. Both the map choice and VMAN mode are saved in the TAS.
@@ -121,7 +144,7 @@ New in 0.17.0: optional frame targets with a configurable allowance (default
 Beam, Wave and chain searches. Set numbered goals in the checkpoint map, drag
 existing points to reposition them, and pan with the middle mouse button.
 Free-camera and in-game goal placement have been removed. See
-`docs/BRUTEFORCE.md` for the budget rules and controls.
+`docs/PATH-FINDER.md` for the budget rules and controls.
 
 New in 0.16.1: inputs are stored as change blocks with `StartFrame` and `Duration`.
 Their durations and per-frame verification count must match the total
@@ -135,7 +158,7 @@ preserved. Existing supported format-7 files load and become compact when saved;
 the previous save is retained as `.bak`. The large starting-world check is now
 compressed. No extra dependency is needed. See `docs/FILE-STORAGE.md`.
 
-New in 0.15.0: open **Bruteforce > Checkpoint map...** to place and reorder
+New in 0.15.0: open **Path finder > Checkpoint map...** to place and reorder
 numbered goals. Click the map to add a point, middle-drag to pan and use the wheel
 to zoom. Set each point's coordinates/radius with **Apply point**. Searches must
 visit the numbered circles in order and finish at the last; the default whole-route
@@ -143,7 +166,7 @@ mode optimizes the section together. Native verification checks the same route.
 Clearing the route requires a new finish before starting another search.
 Local CashPerLoop single purchases
 are now supported by the game-code simulator; other unvalidated purchases remain
-guarded. Extract the complete package, including its updated Bruteforce folder.
+guarded. Extract the complete package, including its updated Path finder folder.
 
 New in 0.14.0: simulator body-pose and timer corrections, lower observation and
 profile-write overhead, streamed saves, improved Beam refinement, and optional
@@ -163,27 +186,27 @@ New in 0.12.2: the search choices are **Beam search**, **Exhaustive input chain*
 and **Wave search**. The label cleanup does not change their search behaviour.
 
 The portable release includes the accurate external simulator and its .NET
-runtime. Extract the complete ZIP into `Recharge/Mods` and use Bruteforce normally.
+runtime. Extract the complete ZIP into `Recharge/Mods` and use Path finder normally.
 On first search, **Preparing simulator** creates its local game-code copy from
 your installed game, then starts the search. No Git, SDK, manual registration or
 separate .NET installation is needed. Cancel also cancels preparation.
 Your installed game assemblies are read only; the generated copy stays inside
-the mod's `Bruteforce/Host` directory. A changed game version requires a matching
-Tas Studio package. Keep the entire `Bruteforce` folder when installing/updating.
+the mod's `PathFinder/Host` directory. A changed game version requires a matching
+Tas Studio package. Keep the entire `PathFinder` folder when installing/updating.
 
 New in 0.12.0: select **Wave search**, **Beam search**, or
-**Exhaustive input chain** in the Bruteforce window. The archive option runs
+**Exhaustive input chain** in the Path finder window. The archive option runs
 the pinned upstream solver through our movie-frame adapter; it needs the local
 game-code host described below. Original chain and beam modes remain available.
 Recorder gameplay ZIPs can now be imported and replayed with their recorded
 variable timing for simulator validation; see `docs/GLITCH-VALIDATION.md`.
 
-Since 0.11.0: **Run > Open Bruteforce window**. Choose an already executed start
+Since 0.11.0: **Run > Path finder**. Choose an already executed start
 frame and use the checkpoint map to set goals. Choose allowed abilities, workers and
 a budget, then search externally. Verify a candidate in game, Accept as draft,
 and use Save edits to replace all inputs from the start frame onward.
 The portable game-code host supports tested refill, zipper and spring interactions. Other mechanics
-and technique policies remain limited; see `docs/BRUTEFORCE.md` for coverage.
+and technique policies remain limited; see `docs/PATH-FINDER.md` for coverage.
 Developers can also register a separately prepared game-code host for all three
 search modes. The generated game assembly is built from a local installation and excluded from
 the release ZIP. See `docs/SIMULATOR-DEVELOPMENT.md` for setup and current limits.
@@ -244,7 +267,7 @@ movie formats are incompatible. See docs/FRAME-TIMING.md.
 
 The built-in hitbox viewer was removed in 0.8.2. Use your separate hitbox mod for outlines.
 
-Requires IGTAP on Windows x64 with Recharge installed. Studio, Frame Editor and Bruteforce controls run inside the game process. Search computation uses a hidden external executable. The portable release supplies its runtime. Smaller developer packages without the `Bruteforce` folder require .NET 10 for the approximate Solver, or a separately prepared game-code host.
+Requires IGTAP on Windows x64 with Recharge installed. Studio, Frame Editor and Path finder controls run inside the game process. Search computation uses a hidden external executable. The portable release supplies its runtime. Smaller developer packages without the `PathFinder` folder require .NET 10 for the approximate Solver, or a separately prepared game-code host.
 
 1. Close IGTAP.
 2. Back up your existing Tas.Studio folder and its data outside Recharge/Mods. Do not leave duplicate installations in Mods.

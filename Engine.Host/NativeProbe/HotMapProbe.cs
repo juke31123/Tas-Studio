@@ -56,7 +56,7 @@ internal static class HotMapProbe
     {
         if(id==null)return;
         object Get(string name)=>session.GetType().GetProperty(name,Any).GetValue(session);
-        var movie=(Movie)Get("Movie");var adapter=Get("Adapter");var search=Get("Search");
+        var movie=(Movie)Get("Movie");var adapter=Get("Adapter");var search=Get("PathFinder");
         string label=(string)adapter.GetType().GetProperty("LoadedMapLabel",Any).GetValue(adapter);
         search.GetType().GetMethod("Open",Any).Invoke(search,null);search.GetType().GetMethod("CaptureMap",Any).Invoke(search,null);
         var geometry=(SearchBody[])search.GetType().GetProperty("MapGeometry",Any).GetValue(search);

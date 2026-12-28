@@ -8,6 +8,7 @@ param(
     [int]$ReferenceEndFrame = -1,
     [ValidateRange(0,999999)][int]$ReferenceCaptureStartFrame = 0,
     [switch]$SearchSmoke,
+    [switch]$WallclipSmoke,
     [switch]$SearchCheckpoints,
     [switch]$CheckpointBudgets,
     [string]$CustomMapId,
@@ -24,6 +25,7 @@ param(
     [ValidateSet('reset','spike','spike-dash','wall-jump','wall-jump-poor','wall-jump-inactive','upgrade-unsupported-poor')][string]$PreviewInteraction,
     [ValidateRange(0,999999)][int]$TrajectoryAnchorFrame=0,
     [switch]$VerifyCompactMovie,
+    [switch]$VerifyMenus,
     [ValidateSet('chain','beam','wave')][string[]]$SearchModes = @('chain','beam'),
     [int]$SearchSmokeStartFrame = 100,
     [int]$SearchSmokeEndFrame = 130,
@@ -69,6 +71,9 @@ if ($ReferenceCaptureStartFrame -gt 0 -and ($null -eq $referencePath -or $Refere
 if ($ReferenceCaptureStartFrame -gt 0 -and $TrajectorySmoke -and $TrajectoryAnchorFrame -ne $ReferenceCaptureStartFrame) { throw 'A late reference trajectory must start at ReferenceCaptureStartFrame.' }
 if($SearchSmoke -and ($null -eq $referencePath -or $SearchSmokeStartFrame -lt 0 -or $SearchSmokeEndFrame -le $SearchSmokeStartFrame -or $ReferenceEndFrame -le $SearchSmokeEndFrame)) { throw 'SearchSmoke requires a captured reference containing the entire selected start/end range.' }
 if($SearchCheckpoints -and !$SearchSmoke){throw 'SearchCheckpoints requires SearchSmoke.'}
+if($WallclipSmoke -and (!$SearchSmoke -or $SearchSmokeStartFrame -eq 0 -or $SearchModes -contains 'chain' -or $SearchCheckpoints -or $GpuAssist -or $ExpectGpuUnavailable)){
+    throw 'WallclipSmoke needs a nonzero reference start frame and a Beam or Wave search without checkpoint or GPU smoke checks.'
+}
 if($CheckpointBudgets -and !$SearchCheckpoints){throw 'CheckpointBudgets requires SearchCheckpoints.'}
 if($GpuAssist -and (!$SearchSmoke -or $SearchModes -notcontains 'beam')){throw 'GpuAssist requires a Beam search smoke test.'}
 if($ExpectGpuUnavailable -and ($GpuAssist -or !$SearchSmoke -or $SearchModes -notcontains 'beam')){
@@ -148,6 +153,7 @@ try {
         Set-Content -LiteralPath (Join-Path $run 'search-range.txt') -Value "$SearchSmokeStartFrame,$SearchSmokeEndFrame"
         Set-Content -LiteralPath (Join-Path $run 'search-modes.txt') -Value ($SearchModes -join ',')
         Set-Content -LiteralPath (Join-Path $run 'search-workers.txt') -Value $SearchWorkers
+        if($WallclipSmoke){Set-Content -LiteralPath (Join-Path $run 'search-wallclip.txt') -Value 'true'}
         if($ExperimentalWorkStealing){Set-Content -LiteralPath (Join-Path $run 'search-stealing.txt') -Value 'true'}
         if($GpuAssist){Set-Content -LiteralPath (Join-Path $run 'search-gpu.txt') -Value 'true'}
         if($ExpectGpuUnavailable){Set-Content -LiteralPath (Join-Path $run 'search-gpu-unavailable.txt') -Value 'true'}
@@ -155,6 +161,7 @@ try {
         if($CheckpointBudgets){Set-Content -LiteralPath (Join-Path $run 'search-checkpoint-budgets.txt') -Value 'true'}
     }
     if($VerifyCompactMovie){Set-Content -LiteralPath (Join-Path $run 'compact-replay.txt') -Value 'true'}
+    if($VerifyMenus){Set-Content -LiteralPath (Join-Path $run 'verify-menus.txt') -Value 'true'}
     if($CustomMapId -or $VmanMode -ne 0){@{CustomMapId=$CustomMapId;VmanMode=$VmanMode}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'configured-start.json')}
     if($CaptureFrames -gt 0){Set-Content -LiteralPath (Join-Path $run 'capture-frames.txt') -Value $CaptureFrames}
     if($MapSaveIsolation){Set-Content -LiteralPath (Join-Path $run 'map-save-owner-test.txt') -Value $CustomMapId}

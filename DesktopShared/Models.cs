@@ -60,8 +60,8 @@ namespace Igtap.Tas.DesktopModel
     {
         public SearchOptions Options = new SearchOptions();
         public SearchResult Result = new SearchResult();
-        public bool Busy, CanStart, CanAccept, Preview;
-        public bool GpuSupported;
+        public bool Busy, CanStart, CanAccept, Preview, ImprovingRoute;
+        public bool GpuSupported, GameCodeAvailable;
         public string GpuCompatibility = "";
         public SearchUnlocks? CurrentUnlocks, StartingUnlocks;
         public int CapturedStartFrame;
@@ -69,6 +69,7 @@ namespace Igtap.Tas.DesktopModel
         public MotionVector Player;
         public int MapRevision;
         public string CapturedMapKey="";
+        public string ResultMapKey="";
     }
 
 }

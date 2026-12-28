@@ -118,8 +118,8 @@ local build input and must never be shipped with the mod.
 
 ## Building the portable player package
 
-Add `-PortableBruteforce -UpstreamRoot 'C:\path\to\IGTAPTasMod'` to `build.ps1`.
-`build-bruteforce.ps1` prepares the pinned dependency and publishes the host and
+Add `-PortablePathFinder -UpstreamRoot 'C:\path\to\IGTAPTasMod'` to `build.ps1`.
+`build-path-finder.ps1` prepares the pinned dependency and publishes the host and
 preparation executable with Windows x64 .NET runtimes. It hashes an explicit
 package file list and excludes generated game assemblies and debug symbols.
 End users only extract the ZIP; no SDK, Git or runtime installation is required.
@@ -132,7 +132,7 @@ assembly or completion manifest triggers preparation again; a different native
 game build requires a compatible package.
 
 `Tests/PortablePackage.Probe.csproj` checks a freshly extracted portable folder.
-Pass the `Bruteforce` folder, a temporary data folder, the native game's Managed
+Pass the `PathFinder` folder, a temporary data folder, the native game's Managed
 folder and a validated native search job. It disables normal .NET discovery for
 child tools, prepares/reuses/repairs the local game copy, runs host compatibility
 checks, and runs a Wave job in a private copy. It verifies the native game hash
@@ -145,7 +145,7 @@ Prepare a clean local checkout of that commit, then run from this repository:
 
 ```powershell
 .\prepare-engine-host.ps1 -UpstreamRoot 'C:\path\to\IGTAPTasMod'
-# Register this local build for the installed mod's Bruteforce window:
+# Register this local build for the installed mod's Path finder window:
 .\prepare-engine-host.ps1 -UpstreamRoot 'C:\path\to\IGTAPTasMod' -RegisterForGame
 ```
 

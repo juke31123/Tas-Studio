@@ -64,7 +64,7 @@ namespace Igtap.Tas.Runtime
                     // recording advancing. Preserve the movie and pause at a boundary.
                     if (_session.Active && !_session.Frozen &&
                         (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback))
-                        if (!_session.TryQueue(() => { _session.Audit.Cancel(); if (_session.Search.Busy || _session.SearchPreview) _session.Search.DiscardPreview(); else _session.TogglePause(); })) return;
+                        if (!_session.TryQueue(() => { _session.Audit.Cancel(); if (_session.PathFinder.Busy || _session.SearchPreview) _session.PathFinder.DiscardPreview(); else _session.TogglePause(); })) return;
                     _attached = false;
                 }
                 Channel.Clear();
@@ -95,15 +95,16 @@ namespace Igtap.Tas.Runtime
                 case "trajectoryRefresh":
                     if (!_session.Active || !_session.Frozen) throw new InvalidOperationException("Pause the TAS before refreshing its trajectory snapshot.");
                     _session.Trajectory?.Refresh(); break;
-                case "searchOpen": _session.Search.Open(); break;
-                case "searchMap": _session.Search.CaptureMap(); break;
-                case "searchCheckpoints": _session.Search.SetCheckpoints(c.SearchOptions?.Checkpoints??throw new ArgumentException("Missing checkpoints.")); break;
-                case "searchCheckpointPlayer": var point=_session.Adapter.SearchWorldPosition();_session.Search.AppendCheckpoint(point.X,point.Y,c.Value);break;
-                case "searchStart": _session.Search.Start(c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
-                case "searchCancel": _session.Search.DiscardPreview(); break;
-                case "searchVerify": _session.Search.Verify(); break;
+                case "searchOpen": _session.PathFinder.Open(); break;
+                case "searchMap": _session.PathFinder.CaptureMap(); break;
+                case "searchCheckpoints": _session.PathFinder.SetCheckpoints(c.SearchOptions?.Checkpoints??throw new ArgumentException("Missing checkpoints.")); break;
+                case "searchCheckpointPlayer": var point=_session.Adapter.SearchWorldPosition();_session.PathFinder.AppendCheckpoint(point.X,point.Y,c.Value);break;
+                case "searchStart": _session.PathFinder.Start(c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
+                case "searchImprove": _session.PathFinder.Improve(c.Name, c.Start, c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
+                case "searchCancel": _session.PathFinder.DiscardPreview(); break;
+                case "searchVerify": _session.PathFinder.Verify(); break;
                 case "searchAccept":
-                    var baseline = _session.Search.Accept();
+                    var baseline = _session.PathFinder.Accept();
                     _history.Push(InputEdit.Between(baseline, _session.EditorMovie)); ObserveMovie(true); break;
                 case "pause": RequireTransport(); _session.TogglePause(); break;
                 case "step": RequireTransport(); _session.Step(); break;
@@ -212,7 +213,7 @@ namespace Igtap.Tas.Runtime
                     AchievedSpeed = _session.Performance.AchievedSpeed, PerformanceError = _session.Performance.Error.Length > 0 ? _session.Performance.Error : _session.Profiler.Error,
                     Rerecords = _session.Movie.Rerecords, Speed = _session.Speed, Active = _session.Active, Paused = _session.Frozen,
                     MainMenu = _session.IsMainMenu, CanEdit = _session.CanEdit, CanState = _session.CanSaveState && !_session.HasPendingEdits,
-                    CanTransport = !_session.Search.Busy && !_session.SearchPreview && !_session.Audit.Running && !_session.HasPendingEdits && _session.Active && (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback),
+                    CanTransport = !_session.PathFinder.Busy && !_session.SearchPreview && !_session.Audit.Running && !_session.HasPendingEdits && _session.Active && (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback),
                     AuditRunning = _session.Audit.Running, AuditResult = _session.Audit.Result,
                     Dirty = _session.Dirty, Authored = _session.UseAuthoredInput, Movies = _movies, States = _states, Page = page,
                     SelectedInput = new FrameRow { X = _session.AuthoredInput.X, Y = _session.AuthoredInput.Y,
@@ -222,17 +223,19 @@ namespace Igtap.Tas.Runtime
                     TrajectoryEnabled = _session.Trajectory?.Enabled == true,
                     TrajectoryFrames = _session.Trajectory?.Horizon ?? 280,
                     TrajectoryStatus = _session.Trajectory?.Status ?? "Trajectory preview unavailable.",
-                    Search = new SearchView { Options = _session.Search.Options.Copy(), Result = _session.Search.Result.Copy(),
-                        Geometry=_session.Search.MapGeometry,MapRevision=_session.Search.MapRevision,Player=_session.Search.MapPlayer,
-                        CapturedMapKey=_session.Search.MapKey,
-                        GpuSupported = _session.Search.GpuSupported, GpuCompatibility = _session.Search.GpuCompatibility,
+                    Search = new SearchView { Options = _session.PathFinder.Options.Copy(), Result = _session.PathFinder.Result.Copy(),
+                        Geometry=_session.PathFinder.MapGeometry,MapRevision=_session.PathFinder.MapRevision,Player=_session.PathFinder.MapPlayer,
+                        CapturedMapKey=_session.PathFinder.MapKey,
+                        ResultMapKey=_session.PathFinder.ResultMapKey, ImprovingRoute=_session.PathFinder.ImprovingRoute,
+                        GpuSupported = _session.PathFinder.GpuSupported, GpuCompatibility = _session.PathFinder.GpuCompatibility,
+                        GameCodeAvailable = _session.PathFinder.GameCodeAvailable,
                         CurrentUnlocks = _session.Active && _session.Frozen && _session.Adapter.IsAlive &&
                             (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback || _session.Mode == SessionMode.Complete)
                                 ? _session.Adapter.SearchUnlocks() : (SearchUnlocks?)null,
-                        StartingUnlocks = _session.Search.Job?.StartingUnlocks,
-                        CapturedStartFrame = _session.Search.Job?.Options.StartFrame ?? -1,
-                        Busy = _session.Search.Busy,
-                        CanStart = _session.Search.CanStart, CanAccept = _session.Search.CanAccept, Preview = _session.SearchPreview },
+                        StartingUnlocks = _session.PathFinder.Job?.StartingUnlocks,
+                        CapturedStartFrame = _session.PathFinder.Job?.Options.StartFrame ?? -1,
+                        Busy = _session.PathFinder.Busy,
+                        CanStart = _session.PathFinder.CanStart, CanAccept = _session.PathFinder.CanAccept, Preview = _session.SearchPreview },
                     InputSource = stats.InputSource
                 };
                 var current = stats.Current; var next = stats.Prediction?.Next;

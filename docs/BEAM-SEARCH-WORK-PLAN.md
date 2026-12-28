@@ -26,7 +26,7 @@ This is a single offline comparison, not a general performance claim.
 
 The five implementation steps above are complete in 0.13.0. Beam keeps its own
 implementation; the archive/explore/refine approach draws on the same design
-ideas as Wave, whose upstream attribution remains in [BRUTEFORCE.md](BRUTEFORCE.md).
+ideas as Wave, whose upstream attribution remains in [PATH-FINDER.md](PATH-FINDER.md).
 The suite adds 29 Beam checks, including slow motion within an archive bucket.
 On a repeated five-second run, Beam reduced the seeded route from 394 to 327
 frames and explored to depth 228 instead of 10 without a seed. The unseeded

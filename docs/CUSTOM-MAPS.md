@@ -56,9 +56,9 @@ consumes time. The simulator supports clock advancement and branch restoration.
 A search section cannot cross timed VMAN's expiry/scene transition. VMAN shop
 purchases remain guarded until their purchase semantics are validated.
 
-## Bruteforce
+## Path finder
 
-Use the existing Bruteforce and checkpoint-map windows. Their coordinates come
+Use the existing Path finder and checkpoint-map windows. Their coordinates come
 from the loaded map and floating origin. Beam and Wave use exported live collider
 geometry and native game scripts at the TAS recording's FPS. The selected map
 is also rebuilt when preparing an earlier start frame or verifying a candidate.

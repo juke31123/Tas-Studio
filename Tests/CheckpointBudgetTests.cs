@@ -21,6 +21,7 @@ internal static class CheckpointBudgetTests
         public bool Step(FrameInput input,SearchAbilities abilities,out string reason)
         {
             reason=null;var p=State.Player;p.Velocity.X=_inertia?p.Velocity.X+input.X*.2f:input.X;
+            if (input.Y == 1) p.AirDashes = 1;
             p.Position.X+=p.Velocity.X;State.Previous=input;State.Time+=.02;State.Pus++;State.BackendState=(State.BackendState is int old?old:0)+1;
             State.WallJumps=(int)State.BackendState;return true;
         }
@@ -75,6 +76,25 @@ internal static class CheckpointBudgetTests
         sequential.Options.Horizon=20;bool stopAfterFirst=false;
         var partial=CheckpointSearch.Run(sequential,()=>stopAfterFirst,r=>{if(r.ActiveCheckpoint==2&&r.CommittedFrames>0)stopAfterFirst=true;},j=>new Sim(j),Segment);
         Check(partial.Status=="Cancelled"&&partial.CheckpointsReached==1&&partial.CommittedFrames>0&&partial.Inputs.Length==0,"Cancellation after a committed checkpoint still withholds the incomplete route.");
+        var improvement = sequential.CopyForSearch();
+        improvement.ImproveRoute = true;
+        var advance = Enumerable.Repeat(new FrameInput { X = 1 }, 6).ToArray();
+        improvement.SeedInputs = new FrameInput[2].Concat(advance).ToArray();
+        SearchResult FinishWith(FrameInput[] inputs)
+        {
+            var report = CheckpointSearch.Run(improvement, () => false, null, j => new Sim(j), (j, _, _, _) => {
+                Check(j.Options.Checkpoints.Length == 2, "Improve Run compares completion across every checkpoint in one pass");
+                return new SearchResult { Inputs = inputs, BestFrames = inputs.Length, Finished = true };
+            });
+            return report;
+        }
+        var faster = FinishWith(advance);
+        Check(faster.ImprovementBaselineFrames == 8 && faster.BestFrames == 6 && faster.Verification == "Unverified" &&
+            faster.Routes.Any(r => r.SelectedSeed && r.Inputs.SequenceEqual(improvement.SeedInputs)),
+            "A shorter candidate has a comparable baseline and preserves the original selected run");
+        var slower = FinishWith(new FrameInput[4].Concat(advance).ToArray());
+        Check(slower.Status == "Selected route retained" && slower.Inputs.SequenceEqual(improvement.SeedInputs),
+            "A slower complete result cannot displace the selected route");
         sequential.Options.Horizon=3;sequential.Options.UseFrameTarget=true;sequential.Options.FrameAllowance=12;
         sequential.Options.UseCheckpointLookahead=true;sequential.Options.CheckpointLookaheadFrames=3;sequential.Options.Workers=2;
         var beam=CheckpointSearch.Run(sequential,()=>false,null,j=>new Sim(j),(j,c,p,f)=>new SectionSearch().Run(j,c,p,f));
@@ -83,6 +103,46 @@ internal static class CheckpointBudgetTests
         var chain=CheckpointSearch.Run(sequential,()=>false,null,j=>new Sim(j),(j,c,p,f)=>new ChainSearch().Run(j,c,p,f));
         Check(chain.Inputs.Length>=6&&chain.CheckpointsReached==2&&chain.LookaheadSimulatedFrames>0,"Chain duration ranges shrink to the remaining global allowance across checkpoint stages.");
         Check(SearchFiles.Hash(sequential.Options)==SearchFiles.Hash(Newtonsoft.Json.JsonConvert.DeserializeObject<SearchOptions>(Newtonsoft.Json.JsonConvert.SerializeObject(sequential.Options))),"Search options preserve target, allowance, checkpoint time and lookahead settings through serialization.");
+        var choices = SearchTests.FlatJob();
+        choices.Options.SecondsPerCheckpoint = true; choices.Options.Seconds = 1; choices.Options.CheckpointArrivals = 2;
+        choices.Options.Checkpoints = new[] { new SearchCheckpoint { X = 3, Y = 1, Radius = 1 }, new SearchCheckpoint { X = 7, Y = 1, Radius = 1 } };
+        var forward = new FrameInput { X = 1 };
+        var refill = new FrameInput { Y = 1 };
+        SearchResult Choose(SearchJob stage, Func<bool> stop, Action<SearchResult> publish, Func<SearchJob, ISearchSimulation> create)
+        {
+            if (stage.Options.GoalX == 3)
+            {
+                var alternate = create(stage);
+                var rows = new[] { refill, forward, forward };
+                foreach (var row in rows) alternate.Step(row, stage.Options.Abilities, out _);
+                stage.Routes.Offer(1, 0, rows.Length, rows.Length, SearchRoutes.ArrivalKey.From(alternate.State), () => rows);
+                return new SearchResult { Inputs = new[] { forward, forward }, BestFrames = 2 };
+            }
+            return stage.Start.Player.AirDashes == 0 ? new SearchResult() :
+                new SearchResult { Inputs = Enumerable.Repeat(forward, 4).ToArray(), BestFrames = 4 };
+        }
+        var combined = CheckpointSearch.Run(choices, () => false, null, j => new Sim(j), Choose);
+        Check(combined.Inputs.Length == 7 && combined.Inputs[0].Y == 1 && combined.CheckpointsReached == 2,
+            "The slower arrival survives the first checkpoint and keeps its resource for the next leg.");
+        Check(combined.Routes.Length > 1 && combined.Routes[0].Winner &&
+            combined.Routes[1].Checkpoints == 1 && combined.Routes[1].Distance > 0,
+            "The ranked map list includes the winning route first and a partial route.");
+        choices.Options.CheckpointArrivals = 1;
+        Check(CheckpointSearch.Run(choices, () => false, null, j => new Sim(j), Choose).Inputs.Length == 0,
+            "The creator's single-arrival limit discards the slower arrival.");
+
+        var mapJob = SearchTests.FlatJob(); mapJob.Options.GoalX = 120; mapJob.Options.GoalRadius = 1;
+        mapJob.Geometry = new[] { new SearchBody { MinX = 48, MaxX = 72, MinY = -112, MaxY = 112 } };
+        var mapGuide = GeometryGuide.Create(mapJob, new CheckpointRoute(mapJob.Options));
+        Check(mapGuide.ExtraDistance(mapJob.Start.Player.Position, 0, 119) > 40,
+            "The guide reflects the detour around a tall solid wall.");
+        Check(mapGuide.ExtraDistance(new MotionVector(-1000, 0), 0, 1120) == 0,
+            "A position outside captured guidance falls back to the direct distance.");
+
+        var approach = WallclipInputs.Approach(1, true, -1, true, 144, .012, 1, 2, 5, 40).ToArray();
+        Check(approach.Length >= 2 && approach.All(r => r[0].X == 1 && r[0].Down(Buttons.Jump) &&
+            r.Any(i => i.X == -1 && !i.Down(Buttons.Jump)) && r.Last().Down(Buttons.Jump)),
+            "Longer wallclip trials keep the jump held on approach and release and re-press at the turn.");
         Console.WriteLine("Checkpoint budget and lookahead checks passed: "+checks);
     }
 }

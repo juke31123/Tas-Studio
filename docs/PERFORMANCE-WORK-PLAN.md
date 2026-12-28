@@ -21,7 +21,7 @@ The audit found and corrected two additional simulator issues: physical bodies
 must load independently of interpolated render poses, and Invoke deadlines
 must not have an early-fire epsilon. All nine FPS fixtures now match exactly.
 
-The experimental scheduling option is selectable in the Bruteforce window and
+The experimental scheduling option is selectable in the Path finder window and
 defaults off. Worker scaling and unseeded tests show why more threads are not
 automatically preferable. Independent worlds, native verification and explicit
 Save edits remain required. Existing unsupported-mechanic guards stay enabled.

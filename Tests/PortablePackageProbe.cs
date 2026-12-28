@@ -9,7 +9,7 @@ internal static class PortablePackageProbe
 {
     private static int Main(string[] arguments)
     {
-        if (arguments.Length != 4) { Console.Error.WriteLine("Usage: <clean-Bruteforce-folder> <temporary-data-folder> <native-Managed-folder> <native-search-job.json>"); return 2; }
+        if (arguments.Length != 4) { Console.Error.WriteLine("Usage: <clean-Path finder-folder> <temporary-data-folder> <native-Managed-folder> <native-search-job.json>"); return 2; }
         try
         {
             string root = Path.GetFullPath(arguments[0]), data = Path.GetFullPath(arguments[1]), managed = Path.GetFullPath(arguments[2]);

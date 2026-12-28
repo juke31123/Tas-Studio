@@ -47,7 +47,7 @@ public sealed class EngineProbe : MonoBehaviour
     int referenceUnprobed;
     string referenceMismatch;
     float searchGoalX,searchGoalY;
-    string searchSourceHash;
+    string searchSourceHash, wallclipReplayHash;
     int searchSourceFrames;
     string[] searchModes={"chain","beam"};int searchModeIndex;
     string SearchMode=>searchModes[searchModeIndex];
@@ -65,6 +65,7 @@ public sealed class EngineProbe : MonoBehaviour
     Harmony installedHarmony;
     bool shadowCut, shadowRecent;
     bool checkActions;
+    bool verifyMenus, menusChecked;
     int actionChecks, groundJumps, wallJumps, airJumps, dashes;
     object Get(string name) => session.GetType().GetProperty(name,Flags).GetValue(session);
     object Call(string name, params object[] args) => session.GetType().GetMethod(name,Flags).Invoke(session,args);
@@ -82,6 +83,7 @@ public sealed class EngineProbe : MonoBehaviour
     void InitializeCapture()
     {
         Instance=this; began=Time.realtimeSinceStartupAsDouble;
+        verifyMenus = File.Exists(Path.Combine(Root, "verify-menus.txt"));
         replayOnly = File.Exists(Path.Combine(Root, "native-replay-only.txt"));
         if(File.Exists(Path.Combine(Root,"timeout-seconds.txt"))) timeoutSeconds=int.Parse(File.ReadAllText(Path.Combine(Root,"timeout-seconds.txt")));
         if(File.Exists(Path.Combine(Root,"capture-frames.txt")))captureFrames=int.Parse(File.ReadAllText(Path.Combine(Root,"capture-frames.txt")));
@@ -390,6 +392,11 @@ public sealed class EngineProbe : MonoBehaviour
             if(session==null){var a=AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(x=>x.GetName().Name=="TasStudio");if(a==null)return;session=a.GetType("Igtap.Tas.Runtime.GamePatches").GetField("Session",Flags).GetValue(null);if(session==null)return;capture=a.GetType("Igtap.Tas.Runtime.SimulationCapture");}
             if(failing){if(!Active){Application.Quit();enabled=false;}return;}
             if(Time.realtimeSinceStartupAsDouble-began>timeoutSeconds){Fail("timeout "+Mode);return;}
+            if (verifyMenus && !menusChecked)
+            {
+                if (!(bool)Get("IsMainMenu") || Time.realtimeSinceStartupAsDouble - began < 3) return;
+                CheckSettingsMenus(); menusChecked = true;
+            }
             if(replayOnly){UpdateNativeReplay();return;}
             if(Mode=="Desync"){Fail(Get("Status").ToString());return;}
             if (reference != null) { UpdateReference(); return; }
@@ -427,6 +434,97 @@ public sealed class EngineProbe : MonoBehaviour
                 if(++rateIndex<rates.Length){stage=1;NewRun();}else{Log("PASS captures complete; original saved progress unchanged");Application.Quit();enabled=false;}}
         }
         catch(Exception e){Fail(e.ToString());}
+    }
+
+    void CheckSettingsMenus()
+    {
+        var type = session.GetType().Assembly.GetType("Igtap.Tas.UI.TasSettingsPanel", true);
+        var panel = Resources.FindObjectsOfTypeAll(type).OfType<Component>().FirstOrDefault(c => c.gameObject.scene.IsValid());
+        if (panel == null) throw new InvalidOperationException("Tas Studio settings panel is missing from the main menu.");
+        object Field(string name) => type.GetField(name, Flags).GetValue(panel);
+        void Page(int index) => type.GetMethod("ShowPage", Flags).Invoke(panel, new object[] { index });
+        void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+        bool wasOpen = panel.gameObject.activeSelf;
+        panel.gameObject.SetActive(true);
+        var pages = (GameObject[])Field("_pages");
+        var setup = (TasStartSetup)Field("_setup");
+        var savedSetup = setup.Clone();
+        int previousMode = setup.VmanMode;
+        try
+        {
+            var create = Field("_create");
+            Check((bool)create.GetType().GetProperty("interactable").GetValue(create), "Create New TAS should be available on the main menu.");
+            void Click(object button)
+            {
+                var click = button.GetType().GetProperty("onClick").GetValue(button);
+                click.GetType().GetMethod("Invoke", Type.EmptyTypes).Invoke(click, null);
+            }
+            Click(create);
+            Check(pages[1].activeSelf && !pages[0].activeSelf, "Create New TAS did not open its setup page.");
+            var duration = ((Component)Field("_vmanSeconds")).gameObject;
+            var labelType = Field("_tooltipText").GetType();
+            string Choose(Transform dropdown, int index)
+            {
+                Click(dropdown.Find("Header").GetComponent(create.GetType()));
+                var list = dropdown.Find("List");
+                Check(list.gameObject.activeSelf, "Opening the dropdown should show its list.");
+                var rows = list.GetComponentsInChildren(create.GetType(), true).OfType<Component>().ToArray();
+                Check(rows.Length > index, "The requested dropdown option is missing.");
+                foreach (var row in rows)
+                {
+                    var text = row.GetComponentInChildren(labelType, true);
+                    var textType = text.GetType();
+                    var info = textType.GetProperty("textInfo").GetValue(text);
+                    int characters = (int)info.GetType().GetField("characterCount").GetValue(info);
+                    Check(characters > 0, "A dropdown row has no rendered text: " + textType.GetProperty("text").GetValue(text));
+                }
+                var selected = rows[index].GetComponentInChildren(labelType, true);
+                string value = (string)selected.GetType().GetProperty("text").GetValue(selected);
+                Click(rows[index]);
+                Check(!list.gameObject.activeSelf, "Picking an option should close its dropdown.");
+                var header = dropdown.Find("Header").GetComponentInChildren(labelType, true);
+                Check((string)header.GetType().GetProperty("text").GetValue(header) == value, "Dropdown header should show the selected option.");
+                return value;
+            }
+            var starts = ((GameObject)Field("_startDropdown")).transform;
+            var dropdowns = pages[1].transform.Cast<Transform>().Where(t => t.name == "Dropdown" && t.gameObject.activeSelf && t != starts).ToArray();
+            Check(dropdowns.Length == 2, "Create New TAS should show run mode and recording FPS selectors.");
+            Choose(dropdowns[0], 0);
+            Check(!duration.activeSelf, "Normal runs should hide VMAN duration.");
+            Choose(dropdowns[0], 1);
+            Check(duration.activeSelf && setup.VmanMode == 1, "Timed VMAN should apply and show its duration field.");
+            string fps = Choose(dropdowns[1], 1);
+            Check(int.TryParse(fps, out int chosenFps) && setup.FrameRate == chosenFps, "Choosing an FPS should apply to the recording setup.");
+            Choose(starts, 1);
+            Check(setup.Course == 1, "Selecting a level should apply to the recording setup.");
+
+            var waitTooltip = ((Component)Field("_tooltip")).gameObject;
+            var hoverType = type.Assembly.GetType("Igtap.Tas.UI.TasOptionHover", true);
+            var help = duration.GetComponent(hoverType);
+            var enter = hoverType.GetMethod("OnPointerEnter", Flags);
+            var pointerType = enter.GetParameters()[0].ParameterType;
+            var pointer = Activator.CreateInstance(pointerType, new object[] { null });
+            pointerType.GetProperty("position").SetValue(pointer, new Vector2(Screen.width / 2f, Screen.height / 2f));
+            enter.Invoke(help, new[] { pointer });
+            Check(!waitTooltip.activeSelf, "The tooltip should wait briefly after pointer entry.");
+            type.GetField("_showHelpAt", Flags).SetValue(panel, 0d);
+            type.GetMethod("UpdateTooltip", Flags).Invoke(panel, null);
+            var label = Field("_tooltipText");
+            string hint = (string)label.GetType().GetProperty("text").GetValue(label);
+            Check(waitTooltip.activeSelf && hint.Contains("timed VMAN"), "The in-game control should show its own hover help.");
+            Page(2);
+            Check(!waitTooltip.activeSelf && pages[2].activeSelf, "Leaving setup should dismiss the tooltip and show saved files.");
+            Page(3);
+            Check(pages[3].activeSelf, "The keybinds page should open.");
+            Log("PASS Tas Studio dropdown text and selections, menu navigation, and tooltip lifecycle");
+        }
+        finally
+        {
+            setup.VmanMode = previousMode; setup.FrameRate = savedSetup.FrameRate; setup.Course = savedSetup.Course;
+            setup.CustomMapId = savedSetup.CustomMapId; setup.CustomMapName = savedSetup.CustomMapName; setup.CustomMapHash = savedSetup.CustomMapHash;
+            Page(0);
+            panel.gameObject.SetActive(wasOpen);
+        }
     }
 
     void UpdateNativeReplay()
@@ -583,17 +681,29 @@ public sealed class EngineProbe : MonoBehaviour
         Log("Captured " + reference.FrameRate + " FPS, " + trace.Inputs.Count + " frames, " + trace.Samples.Count + " samples; original-reference comparison " + (referenceMismatch == null ? "passed" : "differs"));
         if(File.Exists(Path.Combine(Root,"search-smoke.txt")))
         {
-            var input=trace.Inputs[searchStart];
-            if((input.X!=-1 && input.X!=0 && input.X!=1) || (input.Y!=-1 && input.Y!=0 && input.Y!=1) || (input.Held & ~(Buttons.Jump|Buttons.Dash))!=0 ||
-                trace.Inputs.Skip(searchStart).Take(searchEnd-searchStart).Any(i => i.X!=input.X || i.Y!=input.Y || i.Held!=input.Held))
-                throw new InvalidOperationException("SearchSmoke requires a constant digital input segment with optional Jump/Dash.");
-            searchAbilities=SearchAbilities.None;
-            searchChain=(input.Y>0 ? "U" : input.Y<0 ? "D" : "")+(input.X>0 ? "R" : input.X<0 ? "L" : "");
-            if(searchChain.Length==0) searchChain="N";
-            if(input.Down(Buttons.Jump)) {searchChain+="+J";searchAbilities|=SearchAbilities.Jump|SearchAbilities.AirJump|SearchAbilities.WallJump;}
-            if(input.Down(Buttons.Dash)) {searchChain+="+Dash";searchAbilities|=SearchAbilities.Dash;}
-            int duration=searchEnd-searchStart;
-            searchChain+=":"+Math.Max(1,duration-2)+"-"+(duration+2);
+            if (WallclipSmoke)
+            {
+                var before = reference.Frames[searchStart - 1].Expected;
+                var after = reference.Frames[searchEnd - 1].Expected;
+                if (referenceMismatch != null || before == null || after == null || after.Grounded ||
+                    after.VelocityY <= 500 || after.Y - before.Y < 15)
+                    throw new InvalidOperationException("WallclipSmoke needs a verified reference that jumps up the wall.");
+                searchAbilities = SearchAbilities.Jump;
+            }
+            else
+            {
+                var input=trace.Inputs[searchStart];
+                if((input.X!=-1 && input.X!=0 && input.X!=1) || (input.Y!=-1 && input.Y!=0 && input.Y!=1) || (input.Held & ~(Buttons.Jump|Buttons.Dash))!=0 ||
+                    trace.Inputs.Skip(searchStart).Take(searchEnd-searchStart).Any(i => i.X!=input.X || i.Y!=input.Y || i.Held!=input.Held))
+                    throw new InvalidOperationException("SearchSmoke requires a constant digital input segment with optional Jump/Dash.");
+                searchAbilities=SearchAbilities.None;
+                searchChain=(input.Y>0 ? "U" : input.Y<0 ? "D" : "")+(input.X>0 ? "R" : input.X<0 ? "L" : "");
+                if(searchChain.Length==0) searchChain="N";
+                if(input.Down(Buttons.Jump)) {searchChain+="+J";searchAbilities|=SearchAbilities.Jump|SearchAbilities.AirJump|SearchAbilities.WallJump;}
+                if(input.Down(Buttons.Dash)) {searchChain+="+Dash";searchAbilities|=SearchAbilities.Dash;}
+                int duration=searchEnd-searchStart;
+                searchChain+=":"+Math.Max(1,duration-2)+"-"+(duration+2);
+            }
             var end=trace.Samples.Last(s => s.Frame==searchEnd-1 && s.Phase=="frame-end");
             float Number(string key) => BitConverter.ToSingle(BitConverter.GetBytes(Convert.ToInt32(end.Fields[key],16)),0);
             searchGoalX=Number("body/position/x")-Number("origin/x"); searchGoalY=Number("body/position/y")-Number("origin/y");
@@ -668,11 +778,13 @@ public sealed class EngineProbe : MonoBehaviour
         SearchFiles.Write(Path.Combine(Root,"runtime-benchmark.json"),new {Player=Measure(probe,256),World=Measure(world,16),
             AllocationCounterSupported=allocationSupported,Scope="Paused main-thread observations; excludes game, rendering and pacing. No forced GC. Unsupported Mono allocation counters are null."});
     }
-    object Search => Get("Search");
+    object Search => Get("PathFinder");
+    bool WallclipSmoke => File.Exists(Path.Combine(Root, "search-wallclip.txt"));
     object SearchGet(string name) => Search.GetType().GetProperty(name,Flags).GetValue(Search);
     object SearchCall(string name,params object[] args) => Search.GetType().GetMethod(name,Flags).Invoke(Search,args);
     void UpdateSearchSmoke()
     {
+        bool wallclip = WallclipSmoke;
         bool gpu = SearchMode == "beam" && File.Exists(Path.Combine(Root, "search-gpu.txt"));
         bool gpuUnavailable = SearchMode == "beam" && File.Exists(Path.Combine(Root, "search-gpu-unavailable.txt"));
         bool checkGpu = gpu || gpuUnavailable;
@@ -706,6 +818,7 @@ public sealed class EngineProbe : MonoBehaviour
             stage = 11;
             Queue(() => {
                 var source=(Movie)Get("Movie"); searchSourceHash=SearchFiles.Hash(source); searchSourceFrames=source.Frames.Count;
+                wallclipReplayHash = null;
                 SearchFiles.Write(Path.Combine(Root,"search-before.tas.json"),source);
                 bool checkpointBudgets=File.Exists(Path.Combine(Root,"search-checkpoint-budgets.txt"));
                 var options = new SearchOptions {StartFrame=searchStart,GoalSet=true,GoalX=searchGoalX,GoalY=searchGoalY,GoalRadius=1,
@@ -714,6 +827,7 @@ public sealed class EngineProbe : MonoBehaviour
                     UseCheckpointLookahead=checkpointBudgets,CheckpointLookaheadFrames=12,
                     ExperimentalWorkStealing=File.Exists(Path.Combine(Root,"search-stealing.txt")),
                     GpuAssist=gpu || gpuUnavailable,
+                    GlitchPolicy=wallclip ? SearchOptions.WallclipPolicy : "none",
                     BeamWidth=16,Mode=SearchMode,Chain=searchChain,Abilities=searchAbilities,Checkpoints=searchCheckpoints};
                 if (gpuUnavailable)
                 {
@@ -730,6 +844,11 @@ public sealed class EngineProbe : MonoBehaviour
                     options.GpuAssist = false;
                 }
                 SearchCall("Start", options);
+                if (wallclip)
+                {
+                    // This test must discover new inputs, without borrowing the recorded clip as a seed.
+                    ((SearchJob)SearchGet("Job")).SeedInputs = Array.Empty<FrameInput>();
+                }
                 Log("Started native controller -> engine host " + SearchMode + " search.");
             });
         }
@@ -739,6 +858,11 @@ public sealed class EngineProbe : MonoBehaviour
             var result=(SearchResult)SearchGet("Result");
             if(!result.Finished || result.Inputs.Length==0 || result.Simulator!=EngineSearchSpec.Backend) throw new InvalidOperationException("Engine search smoke failed: " + result.Status + " / " + result.Message);
             var completedJob=(SearchJob)SearchGet("Job");
+            if (wallclip && (result.WallclipTrials == 0 || completedJob.SeedInputs.Length != 0))
+                throw new InvalidOperationException("WallclipSmoke did not exercise unseeded wallclip trials.");
+            if (result.Routes.Length == 0 || !result.Routes[0].Winner ||
+                result.Routes[0].Frames != result.Inputs.Length || result.Routes[0].Path.Length < 2)
+                throw new InvalidOperationException("Search did not return a winning path for the route inspector.");
             if(completedJob.Options.GpuAssist&&(result.GpuRollouts==0||result.GpuProposals==0))
                 throw new InvalidOperationException("GPU Assist did not screen a batch and send a proposal to the CPU. " + result.GpuStatus);
             if(SearchMode=="beam"&&!completedJob.Options.SecondsPerCheckpoint&&result.Seconds<completedJob.Options.Seconds)
@@ -750,6 +874,35 @@ public sealed class EngineProbe : MonoBehaviour
         else if(stage==12 && !(bool)SearchGet("Busy"))
         {
             if(!(bool)SearchGet("CanAccept")) throw new InvalidOperationException("Native verification rejected engine candidate: " + ((SearchResult)SearchGet("Result")).Message);
+            if (wallclip)
+            {
+                var adapter = Get("Adapter");
+                var player = (Movement)adapter.GetType().GetProperty("Player", Flags).GetValue(adapter);
+                if (player.Velocity.y <= 500 || player.wallJumpMovementLockRemaining >= 0)
+                    throw new InvalidOperationException("Expected a native normal-strength jump from the airborne wallclip section.");
+                var probe = adapter.GetType().GetMethod("Probe", Flags).Invoke(adapter, null);
+                var world = adapter.GetType().GetMethod("CaptureReplayWorld", Flags).Invoke(adapter, null);
+                string hash = SearchFiles.Hash(new { probe, world });
+                if (wallclipReplayHash == null)
+                {
+                    wallclipReplayHash = hash;
+                    stage = 15;
+                    Queue(() =>
+                    {
+                        // Replay the same candidate against its immutable
+                        // source. Rebuilding the editable recording can update
+                        // probes and deliberately invalidate the search hash.
+                        var original = (Movie)Search.GetType().GetField("_source", Flags).GetValue(Search);
+                        Call("RestoreSearchOriginal", original);
+                        SearchCall("Verify");
+                        stage = 12;
+                        Log("Replaying the same wallclip candidate to compare native end states.");
+                    });
+                    return;
+                }
+                if (hash != wallclipReplayHash)
+                    throw new InvalidOperationException("The same wallclip candidate produced a different native replay state.");
+            }
             stage=13;
             Queue(() => {
                 SearchCall("Accept");
@@ -760,7 +913,8 @@ public sealed class EngineProbe : MonoBehaviour
                     throw new InvalidOperationException("Checkpoint budget smoke did not exercise the allowance, ordered stages and lookahead.");
                 SearchFiles.Write(Path.Combine(Root,"search-"+SearchMode+"-smoke.json"),new {Passed=true,job.Id,job.Fps,job.Simulator,NativeVerified=true,DraftStaged=true,
                     OriginalInputsRetained=true,Frames=result.Inputs.Length,result.Evaluated,result.Refinements,result.CheckpointsReached,result.CheckpointCount,result.LookaheadSimulatedFrames,result.Seconds,RequestedSeconds=job.Options.Seconds,
-                    result.GpuStatus,result.GpuRollouts,result.GpuProposals,
+                    result.GpuStatus,result.GpuRollouts,result.GpuProposals,result.WallclipTrials,
+                    DeterministicWallclipReplay = wallclip && wallclipReplayHash != null,
                     job.Options.UseFrameTarget,job.Options.FrameAllowance,job.Options.SecondsPerCheckpoint,job.Options.CheckpointLookaheadFrames,GoalX=searchGoalX,GoalY=searchGoalY});
                 Log("PASS engine " + SearchMode + " candidate verified in game; acceptance staged only a draft.");
                 Call("DiscardTimelineEdits");

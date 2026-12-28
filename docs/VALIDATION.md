@@ -82,7 +82,7 @@ passes. All 32 saved files remain unchanged after the controlled processes exit.
 All 625 standalone and 2,931 workspace checks pass. A fresh extracted portable
 bundle passes first-use preparation without global .NET discovery, cache repair,
 wrong-map rejection, and both algorithms on the Cold job. The installed update
-replaces only the 401 Bruteforce files, retaining the 0.19.1 runtime and manifest
+replaces only the 401 Path finder files, retaining the 0.19.1 runtime and manifest
 so the source recording's mod fingerprint stays valid. The full 0.19.2 ZIP is a
 separate build for new recordings. TAS data, saved progress and the recorded mod
 fingerprint are unchanged by the solver-only installation.
@@ -170,7 +170,7 @@ independently of that diagnostic.
 All 573 standalone and 2,866 workspace checks pass. New checks cover map
 installation after the first catalog scan, loaded-map/revision rejection,
 search-job identity, and checkpoint-map geometry refreshing after the loaded
-context changes. The Studio, Bruteforce and checkpoint-map title bars update
+context changes. The Studio, Path finder and checkpoint-map title bars update
 from the actual loaded context without advancing TAS frames.
 
 A controlled game test opens the real Create New TAS screen, then installs an
@@ -544,7 +544,7 @@ precision-safe thickness. This experimental backend still approximates movement,
 contact and timing details. Native verification proves goal reachability for a
 candidate, not Unity-equivalent simulation or global optimality. Full world,
 moving-platform, economy, coroutine and glitch parity remain future work. See
-BRUTEFORCE.md and EXTERNAL-SIMULATION-PLAN.md.
+PATH-FINDER.md and EXTERNAL-SIMULATION-PLAN.md.
 
 # Version 0.10.0 validation
 

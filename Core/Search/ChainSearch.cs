@@ -48,6 +48,11 @@ namespace Igtap.Tas.Core.Search
                         Interlocked.Increment(ref evaluated); double distance = Distance(sim.State);
                         bool reached=route.Finished(sim.State);
                         var price=reached?job.Objective?.Evaluate(sim,inputs.Count,job.Options.Abilities)??new CheckpointSearchObjective.Evaluation(inputs.Count,0):default;
+                        int progress = sim.State.Checkpoint;
+                        double toNext = route.DistanceToNext(progress, sim.State.Player.Position);
+                        double rank = reached ? price.Score : inputs.Count;
+                        if (job.Routes?.MayKeep(progress, toNext, inputs.Count, rank) == true)
+                            job.Routes.Offer(progress, toNext, inputs.Count, rank, SearchRoutes.ArrivalKey.From(sim.State), () => inputs.ToArray());
                         if(reached){Interlocked.Add(ref frames,price.Frames);Interlocked.Add(ref pus,price.Pus);Interlocked.Add(ref unsupported,price.Unsupported);Interlocked.Add(ref lookahead,price.Frames);}
                         lock (gate)
                         {
@@ -73,7 +78,18 @@ namespace Igtap.Tas.Core.Search
                         if (inputs.Count >= job.Options.FrameLimit) break;
                         long before = sim.State.Pus; Interlocked.Increment(ref frames);
                         if (!sim.Step(action.Input, job.Options.Abilities, out string reason))
-                        { if (reason != null) Interlocked.Increment(ref unsupported); Interlocked.Increment(ref evaluated); break; }
+                        {
+                            if (reason != null)
+                            {
+                                Interlocked.Increment(ref unsupported);
+                                int progress = sim.State.Checkpoint;
+                                double distance = route.DistanceToNext(progress, sim.State.Player.Position);
+                                if (job.Routes?.MayKeep(progress, distance, inputs.Count, inputs.Count) == true)
+                                    job.Routes.Offer(progress, distance, inputs.Count, inputs.Count,
+                                        SearchRoutes.ArrivalKey.From(sim.State), () => inputs.ToArray(), blockedBy: reason);
+                            }
+                            Interlocked.Increment(ref evaluated); break;
+                        }
                         Interlocked.Add(ref pus, sim.State.Pus - before); inputs.Add(action.Input); path.Add(sim.State.Player.Position);
                         if (duration < minimum) continue;
                         var resume = sim.State.Copy(); int length = inputs.Count, paths = path.Count;

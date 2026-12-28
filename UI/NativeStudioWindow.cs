@@ -36,16 +36,17 @@ namespace Igtap.Tas.UI
         private string _name = "", _localError = "",_windowTitle="";
         private string[] _movies = Array.Empty<string>(), _states = Array.Empty<string>();
         private NativeFrameEditor _editor;
-        private NativeBruteforceWindow _bruteforce;
+        private NativePathFinderWindow _pathFinder;
         private int _trajectorySequence, _trajectoryRefreshSequence;
         private bool _trajectoryRequested, _trajectoryEditDirty, _writingTrajectoryFrames;
         private int _trajectoryFrames = 280;
-        internal IntPtr BruteforceHandle => _bruteforce?.Handle ?? IntPtr.Zero;
-        internal IntPtr CheckpointMapHandle=>_bruteforce?.MapHandle??IntPtr.Zero;
+        internal IntPtr PathFinderHandle => _pathFinder?.Handle ?? IntPtr.Zero;
+        internal IntPtr CheckpointMapHandle=>_pathFinder?.MapHandle??IntPtr.Zero;
         internal IntPtr EditorHandle => _editor?.Handle ?? IntPtr.Zero;
         private const uint Child = 0x50000000, TabStop = 0x10000;
         private const uint Back = NativeTheme.Back, Fore = NativeTheme.Text;
         private sealed class Control { public int Id, X, Y, Width, Height, Page; }
+        private NativeTooltips _tooltips;
         internal IntPtr Handle => Interlocked.CompareExchange(ref _handle, IntPtr.Zero, IntPtr.Zero);
         internal bool ThreadAlive => _thread?.IsAlive == true;
         public NativeStudioWindow(StudioChannel channel, bool visible = true) { _channel = channel; _visible = visible; _procedure = Procedure; }
@@ -88,7 +89,7 @@ namespace Igtap.Tas.UI
                 _scale = Math.Max(1, N.GetDpiForWindow(hwnd) / 96f);
                 Build(); Fonts(); Layout();
                 _editor = new NativeFrameEditor(_channel, hwnd, _visible);
-                _bruteforce = new NativeBruteforceWindow(_channel, hwnd, _visible);
+                _pathFinder = new NativePathFinderWindow(_channel, hwnd, _visible);
                 if (_close) { N.DestroyWindow(hwnd); return; }
                 _channel.IsOpen = true; _channel.Starting = false;
                 N.SetTimer(hwnd, new UIntPtr(1), 100, IntPtr.Zero);
@@ -97,7 +98,7 @@ namespace Igtap.Tas.UI
                 while ((result = N.GetMessage(out var message, IntPtr.Zero, 0, 0)) > 0)
                 {
                     if (_editor != null && _editor.ProcessKey(ref message)) continue;
-                    if (_bruteforce != null && _bruteforce.ProcessKey(ref message)) continue;
+                    if (_pathFinder != null && _pathFinder.ProcessKey(ref message)) continue;
                     // Local shortcuts only. Ignore repeats, editor chords and text entry.
                     if (message.Id == 0x100 || message.Id == 0x104)
                     {
@@ -118,8 +119,8 @@ namespace Igtap.Tas.UI
                         catch (Exception e) { _localError = e.Message; }
                         if (shortcut >= 0) continue;
                     }
-                    var searchHandle = _bruteforce?.Handle ?? IntPtr.Zero;
-                    var mapHandle = _bruteforce?.MapHandle ?? IntPtr.Zero;
+                    var searchHandle = _pathFinder?.Handle ?? IntPtr.Zero;
+                    var mapHandle = _pathFinder?.MapHandle ?? IntPtr.Zero;
                     var dialog = mapHandle!=IntPtr.Zero&&(message.Hwnd==mapHandle||N.IsChild(mapHandle,message.Hwnd))?mapHandle:
                         searchHandle != IntPtr.Zero && (message.Hwnd == searchHandle || N.IsChild(searchHandle, message.Hwnd)) ? searchHandle : hwnd;
                     if (!N.IsDialogMessage(dialog, ref message))
@@ -130,7 +131,8 @@ namespace Igtap.Tas.UI
             catch (Exception e) { _channel.Error = "Native window: " + e.Message; }
             finally
             {
-                _bruteforce?.Dispose(); _bruteforce = null;
+                _tooltips?.Dispose(); _tooltips = null;
+                _pathFinder?.Dispose(); _pathFinder = null;
                 _editor?.Dispose(); _editor = null;
                 var hwnd = Handle;
                 if (hwnd != IntPtr.Zero) N.DestroyWindow(hwnd);
@@ -153,7 +155,7 @@ namespace Igtap.Tas.UI
                 switch (message)
                 {
                     case 0x10: _close = true; _channel.IsOpen = false; N.DestroyWindow(hwnd); return IntPtr.Zero; // WM_CLOSE
-                    case 0x2: N.KillTimer(hwnd, new UIntPtr(1)); Interlocked.Exchange(ref _handle, IntPtr.Zero); N.PostQuitMessage(0); return IntPtr.Zero;
+                    case 0x2: _tooltips?.Dispose(); _tooltips = null; N.KillTimer(hwnd, new UIntPtr(1)); Interlocked.Exchange(ref _handle, IntPtr.Zero); N.PostQuitMessage(0); return IntPtr.Zero;
                     case 0x5: if (_controls.Count > 0) Layout(); return IntPtr.Zero;
                     case 0x24:
                         var size = Marshal.PtrToStructure<N.MinMax>(lp);
@@ -164,7 +166,7 @@ namespace Igtap.Tas.UI
                         var rect = Marshal.PtrToStructure<N.Rect>(lp);
                         N.MoveWindow(hwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, true);
                         Fonts(); Layout(); return IntPtr.Zero;
-                    case 0x113: Refresh(); _editor?.Refresh(); _bruteforce?.Refresh(); return IntPtr.Zero; // WM_TIMER
+                    case 0x113: _tooltips?.Refresh(); Refresh(); _editor?.Refresh(); _pathFinder?.Refresh(); return IntPtr.Zero; // WM_TIMER
                     case 0xF: PaintPanels(hwnd); return IntPtr.Zero;
                     case 0x2B:
                         var item = Marshal.PtrToStructure<N.DrawItem>(lp);
@@ -226,42 +228,72 @@ namespace Igtap.Tas.UI
         {
             Add(1, "STATIC", "TAS STUDIO / Opening native window...", 0, 0, 1, 1);
             Add(2, "STATIC", "", 0, 0, 1, 1);
-            for (int i = 0; i < 2; i++) Add(10 + i, "BUTTON", new[] { "Run", "States" }[i], 0, 0, 1, 1, -1, TabStop);
+            Add(10, "BUTTON", "Run", 0, 0, 1, 1, -1, TabStop);
+            Add(11, "BUTTON", "Savestates", 0, 0, 1, 1, -1, TabStop);
             Add(13, "BUTTON", "Checks", 0, 0, 1, 1, -1, TabStop);
-            Add(14, "BUTTON", "Preview", 0, 0, 1, 1, -1, TabStop);
-            Add(20, "STATIC", "PLAYER / LIVE + NEXT FRAME", 0, 0, 1, 1);
+            Add(14, "BUTTON", "Trajectory", 0, 0, 1, 1, -1, TabStop);
+            Add(20, "STATIC", "Player stats", 0, 0, 1, 1);
             Add(21, "STATIC", "Waiting for player...", 0, 0, 1, 1);
             Add(22, "STATIC", "", 0, 0, 1, 1);
             Add(23, "STATIC", "", 0, 0, 1, 1);
-            Add(100, "BUTTON", "Pause / Run", 0, 0, 154, 32, 0, TabStop);
-            Add(101, "BUTTON", "Step frame", 166, 0, 154, 32, 0, TabStop);
-            Add(117, "BUTTON", "Step PU", 0, 40, 154, 32, 0, TabStop);
-            Add(102, "BUTTON", "Stop + reload", 166, 40, 154, 32, 0, TabStop);
-            Label(103, "Speed (0.1 to 1.0; dot or comma)", 82, 0); Edit(104, "1", 108, 0, 0, 110);
-            Add(105, "BUTTON", "Apply speed", 122, 108, 198, 28, 0, TabStop);
-            Label(106, "TAS filename", 150, 0); Edit(107, "my-run", 176, 0); Button(108, "Save movie", 212, 0);
-            Label(114, "Closing this window pauses an advancing run.\r\nCreate/load/replay: in-game Mods > Tas Studio.", 370, 0, 85);
-            Button(115, "Open frame editor", 256, 0);
-            Check(116, "Record inputs from frame list", 298, 0);
-            Button(120, "Open Bruteforce window", 332, 0);
+            Label(121, "Recording and playback", 0, 0);
+            Add(100, "BUTTON", "Pause / Resume", 0, 28, 154, 32, 0, TabStop);
+            Add(101, "BUTTON", "Step one frame", 166, 28, 154, 32, 0, TabStop);
+            Add(117, "BUTTON", "Step physics (PU)", 0, 68, 154, 32, 0, TabStop);
+            Add(102, "BUTTON", "Stop + reload", 166, 68, 154, 32, 0, TabStop);
+            Label(103, "Game speed (0.1–1×)", 111, 0); Edit(104, "1", 135, 0, 0, 110);
+            Add(105, "BUTTON", "Apply speed", 122, 135, 198, 28, 0, TabStop);
+            Label(106, "TAS filename", 176, 0); Edit(107, "my-run", 202, 0, 0, 182);
+            Add(108, "BUTTON", "Save TAS", 194, 200, 126, 30, 0, TabStop);
+            Label(122, "Editing tools", 249, 0);
+            Add(115, "BUTTON", "Frame Editor", 0, 278, 154, 32, 0, TabStop);
+            Add(120, "BUTTON", "Path finder", 166, 278, 154, 32, 0, TabStop);
+            Check(116, "Use frame-list inputs while recording", 321, 0);
+            Label(114, "Create and load TAS files from the in-game Mods menu.", 367, 0, 53);
             Button(118, "Save performance profile", 0, 4);
             Button(119, "Verify replay", 50, 4);
-            Label(500, "At the main menu, load a fully recorded movie,\r\nthen Verify replay to compare continuous and\r\nframe-stepped playback against its references.\r\nStop cancels; a mismatch stays paused.\r\n\r\nProfiles: data/performance\r\nReplay reports: data/movies", 100, 4, 170);
+            Label(500, "Verify a fully recorded TAS from the main menu. A mismatch pauses at the first differing frame.", 100, 4, 92);
             Label(501, "", 280, 4, 150);
-            Label(400, "SAVESTATES / paused recording", 0, 3); Label(401, "State name", 38, 3); Edit(402, "checkpoint-1", 64, 3);
+            Label(400, "Savestates for a paused recording", 0, 3); Label(401, "State name", 38, 3); Edit(402, "checkpoint-1", 64, 3);
             Button(403, "Save current state", 104, 3); Combo(404, 156, 3); Button(405, "Load selected state", 196, 3);
-            Label(406, "Loading reconstructs the saved frame by replay,\r\nthen pauses recording. This is not an instant\r\nmemory restore.", 244, 3, 85);
+            Label(406, "Loading replays to the saved frame and pauses recording there.", 244, 3, 62);
             Check(601, "Show in-game trajectory", 0, 2);
             Label(602, "Preview length (1-2000 TAS frames)", 42, 2);
             Edit(603, "280", 72, 2); Button(604, "Apply preview settings", 112, 2);
             Button(607, "Refresh snapshot (paused)", 152, 2);
             Label(605, "", 194, 2, 100);
-            Label(606, "Cyan: hold current controls\r\nWhite cross: next frame\r\nYellow: end of preview\r\nRed: death | Orange: unsupported contact\r\n\r\nPause once to capture the world. Current-frame\r\nsnapshots are estimates; frame 0 gives the most\r\nreliable history. Future timeline changes are\r\nnot followed.", 302, 2, 210);
+            Label(606, "Cyan: predicted path\r\nWhite cross: next frame\r\nYellow: end of preview\r\nRed: death | Orange: unsupported contact", 302, 2, 105);
+            _tooltips = new NativeTooltips(Handle, _controls,
+                (10, "Control recording and playback, save the TAS, or open an editing tool."),
+                (11, "Save named states during paused recording and return to them later."),
+                (13, "Compare replay timing and save a performance profile."),
+                (14, "Display the predicted path in the game and control how far ahead it runs."),
+                (100, "Pause or resume the active recording or playback. Closing the controls window pauses an advancing run."),
+                (101, "Advance one recorded input frame while paused. Depending on the TAS frame rate, it may contain a physics update."),
+                (117, "Advance inputs until the next physics update. The game's physics run at 50 updates per second."),
+                (102, "Stop the active TAS and restore the saved scene or return to the main menu."),
+                (104, "Set recording or playback speed from 0.1 to 1. Use a dot or comma for decimals. The movie's recorded FPS stays the same."),
+                (105, "Apply the speed in the field. 1 is normal speed. 0.5 is half speed."),
+                (107, "Name for the saved TAS file, without the .tas.json extension."),
+                (108, "Save the current recording to the Movies folder. Apply any staged frame edits in the Frame Editor first."),
+                (115, "Open the editable input timeline. Click or drag button cells, or double-click X and Y to change the movement axes."),
+                (116, "During recording, use the timeline's inputs for existing frames. Live inputs are used when you reach the end."),
+                (120, "Search for inputs between a chosen start frame and a finish or checkpoint route."),
+                (402, "Name that identifies the savestate within the current TAS."),
+                (403, "Capture the current state from a paused recording under this name."),
+                (404, "Choose an existing savestate belonging to this TAS."),
+                (405, "Replay to the selected savestate and pause there so you can continue editing."),
+                (118, "Save recent timing and update measurements in data/performance."),
+                (119, "Compare continuous and frame-stepped replay against the recorded references. Reports are saved in data/movies."),
+                (601, "Draw the path predicted when the current inputs stay held. Pause once to capture the world for the simulator."),
+                (603, "How many TAS frames to predict ahead, from 1 to 2000. Longer previews take more calculation."),
+                (604, "Apply the preview length to the trajectory display."),
+                (607, "While paused, recapture the world and player state used for the trajectory."));
             _trajectoryEditDirty = false;
         }
         private void Fonts()
         {
-            _theme.Scale(_scale); _normalFont = _theme.Normal; _monoFont = _theme.Mono;
+            _theme.Scale(_scale); _tooltips?.Scale(_scale); _normalFont = _theme.Normal; _monoFont = _theme.Mono;
             foreach (var control in _controls) N.SendMessage(control.Value, 0x30, control.Key == 3 || control.Key == 4 || control.Key == 21 ? _monoFont : _normalFont, new IntPtr(1));
         }
         private void Layout()
@@ -271,8 +303,8 @@ namespace Igtap.Tas.UI
             int middle = (width - 96) * 44 / 100, mx = 32, rx = mx + middle + 48;
             bool compact = height < 740;
             Move(1, 16, 16, width - 32, 124); Move(2, 16, height - 68, width - 32, 52);
-            var tabs = new[] { 10, 11, 14, 13 };
-            for (int i = 0; i < tabs.Length; i++) Move(tabs[i], mx + i * (middle / 4), 170, middle / 4 - 4, 32);
+            var tabs = new[] { (10, 0, 18), (11, 18, 30), (14, 48, 29), (13, 77, 23) };
+            foreach (var (id, x, span) in tabs) Move(id, mx + x * middle / 100, 170, span * middle / 100 - 4, 32);
             int tableHeight = Math.Max(242, Math.Min(320, height - 480));
             Move(20, rx, 170, width - rx - 32, 30); Move(21, rx, 218, width - rx - 32, tableHeight);
             Move(22, rx, 234 + tableHeight, width - rx - 32, compact ? 44 : 66);
@@ -318,7 +350,7 @@ namespace Igtap.Tas.UI
         private void Click(int id)
         {
             if (_availability.TryGetValue(id, out bool available) && !available) return;
-            if (id == 10 || id == 11 || id == 13 || id == 14) { _tab = id == 10 ? 0 : id == 11 ? 3 : id == 14 ? 2 : 4; Layout(); return; }
+            if (id == 10 || id == 11 || id == 13 || id == 14) { _tooltips?.Hide(); _tab = id == 10 ? 0 : id == 11 ? 3 : id == 14 ? 2 : 4; Layout(); return; }
             switch (id)
             {
                 case 100: Send(new Command { Action = "pause" }); break;
@@ -331,7 +363,7 @@ namespace Igtap.Tas.UI
                 case 116: Send(new Command { Action = "timelineInput", Authored = Checked(116) }); break;
                 case 118: Send(new Command { Action = "saveProfile" }); break;
                 case 119: Send(new Command { Action = "verifyReplay" }); break;
-                case 120: _bruteforce?.Open(); break;
+                case 120: _pathFinder?.Open(); break;
                 case 601: case 604:
                     int frames = _trajectorySequence > 0 ? _trajectoryFrames : _channel.Latest?.TrajectoryFrames ?? 280;
                     if (id == 604 && (!int.TryParse(Text(603), out frames) || frames < 1 || frames > 2000))
@@ -373,11 +405,11 @@ namespace Igtap.Tas.UI
             Text(605, previewPending ? "Applying preview settings..." : _trajectoryRefreshSequence > 0 ? "Refreshing trajectory snapshot..." : s.TrajectoryStatus);
             Enable(119, s.MainMenu && !s.Active && !s.PendingEdits && !s.AuditRunning && s.Frames > 0);
             Enable(105, !s.AuditRunning);
-            Text(100, s.Bindings.Label(TasShortcut.Pause) + "  Pause / Run");
+            Text(100, s.Bindings.Label(TasShortcut.Pause) + (s.Paused ? "  Resume" : "  Pause"));
             Text(101, s.Bindings.Label(TasShortcut.Step) + "  Step frame");
-            Text(117, s.Bindings.Label(TasShortcut.StepPu) + "  Step PU");
+            Text(117, s.Bindings.Label(TasShortcut.StepPu) + "  Step physics");
             Text(102, s.Bindings.Label(TasShortcut.Stop) + "  Stop + reload");
-            Text(114, s.Bindings.Label(TasShortcut.Editors) + " reopens the desktop windows.\r\nClosing this window pauses an advancing run.\r\nCreate/load/replay: in-game Mods > Tas Studio.");
+            Text(114, "Create and load TAS files from the in-game Mods menu. " + s.Bindings.Label(TasShortcut.Editors) + " reopens these windows.");
             if (_channel.RequestedPage >= 0)
             {
                 _tab = _channel.RequestedPage == 3 ? 3 : 0;

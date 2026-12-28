@@ -25,6 +25,38 @@ namespace Igtap.Tas.Core.Search
             row.Release = (newPrevious.Held & ~row.Held) | release;
             return row;
         }
+        private static (int Start, int Length)[] InputHolds(FrameInput[] rows)
+        {
+            var holds = new System.Collections.Generic.List<(int Start, int Length)>();
+            int start = 0;
+            for (int i = 1; i <= rows.Length; i++)
+            {
+                if (i < rows.Length && rows[i].X == rows[i - 1].X && rows[i].Y == rows[i - 1].Y &&
+                    rows[i].Held == rows[i - 1].Held && (!rows[i].ExactEdges || (rows[i].Press | rows[i].Release) == Buttons.None)) continue;
+                if (i - start > 1) holds.Add((start, i - start));
+                start = i;
+            }
+            return holds.OrderByDescending(hold => hold.Length).ToArray();
+        }
+
+        private static Candidate ShortenHold(Route route, int serial, SearchJob job)
+        {
+            var holds = route.Holds ??= InputHolds(route.Inputs);
+            if (holds.Length == 0) return null;
+            var hold = holds[serial % holds.Length];
+            int pass = serial / holds.Length % 4;
+            // Trim the end of a hold so its original press edge stays in place.
+            // The simulator checks whether the earlier next action still works.
+            int frames = pass == 0 ? 1 : pass == 1 ? (job.Fps + 49) / 50 : pass == 2 ? hold.Length / 4 : hold.Length / 2;
+            frames = Math.Max(1, Math.Min(hold.Length - 1, frames));
+            int end = hold.Start + hold.Length, first = end - frames;
+            var rows = new FrameInput[route.Inputs.Length - frames];
+            Array.Copy(route.Inputs, rows, first);
+            Array.Copy(route.Inputs, end, rows, first, route.Inputs.Length - end);
+            if (first < rows.Length) rows[first] = RebaseInput(rows[first], route.Inputs[end - 1], rows[first - 1]);
+            return new Candidate { Inputs = rows, Resume = Resume(route, first) };
+        }
+
         private static Candidate Mutate(Route route, int serial, Random random, SearchJob job, Archive archive)
         {
             int length = route.Inputs.Length;
@@ -69,8 +101,8 @@ namespace Igtap.Tas.Core.Search
                 var boundaries=Enumerable.Range(1,length-1).Where(i => route.Inputs[i].Held!=route.Inputs[i-1].Held ||
                     route.Inputs[i].X!=route.Inputs[i-1].X || route.Inputs[i].Y!=route.Inputs[i-1].Y).ToArray();
                 if(boundaries.Length==0)return Mutate(route,serial+64,random,job,archive);
-                int choice=serial-65,boundary=boundaries[(choice/8)%boundaries.Length],shift=(choice%4)+1;
-                bool earlier=(choice/4)%2==0;
+                int choice=serial-65,boundary=boundaries[(choice%8)*boundaries.Length/8],shift=(choice/8)%2+1;
+                bool earlier=choice<16;
                 first=earlier?Math.Max(0,boundary-shift):boundary;
                 int end=earlier?boundary:Math.Min(length,boundary+shift);
                 var replacement=route.Inputs[earlier?boundary:boundary-1];
@@ -94,7 +126,12 @@ namespace Igtap.Tas.Core.Search
                 switch (serial % 6)
                 {
                     case 0:
-                        float x = random.Next(-1, 2), y = random.Next(-1, 2);
+                        // Controller axes can approach a contact more slowly
+                        // without adding neutral frames or delaying every step.
+                        bool trim = rows[first].X != 0 && random.Next(3) != 0;
+                        float x = trim ? Math.Sign(rows[first].X) * (random.Next(2) == 0 ? .7f : .85f) : random.Next(-1, 2);
+                        float y = trim ? rows[first].Y : random.Next(-1, 2);
+                        if (trim) span = Math.Min(span, Math.Max(2, job.Fps / 12));
                         for (int i = first; i < first + span; i++) { var row = rows[i]; row.X = x; row.Y = y; rows[i] = row; }
                         break;
                     case 1:

@@ -62,7 +62,7 @@ namespace Igtap.Tas.Runtime
             if (!enabled)
             {
                 Stop(); _refreshRequired = false; Status = "Trajectory preview off.";
-                if (_history && _session.Search?.Busy != true) SimulationCapture.CollectHistory = false;
+                if (_history && _session.PathFinder?.Busy != true) SimulationCapture.CollectHistory = false;
                 _history = false;
             }
             else
@@ -89,7 +89,7 @@ namespace Igtap.Tas.Runtime
             try
             {
                 if (!_session.Active || _session.WaitingForLoad || _session.Mode == SessionMode.Warmup ||
-                    _session.RestoringState || _session.SearchPreview || _session.Search?.Busy == true ||
+                    _session.RestoringState || _session.SearchPreview || _session.PathFinder?.Busy == true ||
                     _session.Mode == SessionMode.Desync || _session.Mode == SessionMode.Complete || !_session.Adapter.IsAlive)
                 { Stop(); _refreshRequired = false; Status = "Preview waits for an initialized recording or replay."; return; }
                 var player = _session.Adapter.Player;
@@ -177,7 +177,7 @@ namespace Igtap.Tas.Runtime
                 run.Capture.Write(run.Directory);run.Capture=null;
                 token.ThrowIfCancellationRequested();
                 string executable = EngineHostLocation.Find(_data);
-                if (string.IsNullOrEmpty(executable)) throw new FileNotFoundException("Install the full Tas Studio package with Bruteforce tools.");
+                if (string.IsNullOrEmpty(executable)) throw new FileNotFoundException("Install the full Tas Studio package with Path finder tools.");
                 if (EngineHostPackage.Exists(_data) && string.Equals(executable,
                     Path.Combine(EngineHostPackage.BundledPath(_data), "Host", "TasStudio.EngineHost.exe"), StringComparison.OrdinalIgnoreCase))
                     executable = new EngineHostPackage(EngineHostPackage.BundledPath(_data), _data,
@@ -259,7 +259,7 @@ namespace Igtap.Tas.Runtime
         public void Dispose()
         {
             Enabled = false; Stop();
-            if (_history && _session.Search?.Busy != true) SimulationCapture.CollectHistory = false;
+            if (_history && _session.PathFinder?.Busy != true) SimulationCapture.CollectHistory = false;
             _history = false;
         }
     }

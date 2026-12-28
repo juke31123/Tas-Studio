@@ -26,6 +26,7 @@ namespace Igtap.Tas.Core.Search
 
     public sealed class SearchOptions
     {
+        public const string WallclipPolicy = "wallclip";
         public int StartFrame, Horizon = 180, Seconds = 30, Workers = 2, Seed = 12345;
         public int BeamWidth = 128, ChunkFrames = 1;
         public SearchAbilities Abilities = SearchAbilities.Jump | SearchAbilities.AirJump | SearchAbilities.Dash | SearchAbilities.WallJump;
@@ -38,9 +39,11 @@ namespace Igtap.Tas.Core.Search
         public bool GpuAssist;
         public bool UseFrameTarget,SecondsPerCheckpoint,UseCheckpointLookahead;
         public int FrameAllowance=1000,CheckpointLookaheadFrames=60;
+        public int CheckpointArrivals = 1;
         [JsonIgnore] public int FrameLimit=>Horizon+(UseFrameTarget?FrameAllowance:0);
         public SearchCheckpoint[] Checkpoints=Array.Empty<SearchCheckpoint>();
         public string GlitchPolicy = "none";
+        [JsonIgnore] public bool TryWallclips => GlitchPolicy == WallclipPolicy;
         public string Mode = "beam", Chain = "R:1-30; R+J:1-6; R:1-40";
         public void Validate(int frames)
         {
@@ -54,11 +57,15 @@ namespace Igtap.Tas.Core.Search
             if(Array.Exists(Checkpoints,p=>p==null))throw new ArgumentException("A checkpoint is missing.");
             if (Checkpoints.Length==0 && (!GoalSet || !Movie.Finite(GoalX) || !Movie.Finite(GoalY) || !Movie.Finite(GoalRadius) || GoalRadius < 1 || GoalRadius > 1000))
                 throw new ArgumentException("Set a finite goal with a radius between 1 and 1000.");
-            if (((int)Abilities & ~15) != 0 || GlitchPolicy != "none") throw new NotSupportedException("Glitch search is not supported by the initial simulator.");
+            if (((int)Abilities & ~15) != 0) throw new ArgumentException("Unknown search ability.");
+            if (GlitchPolicy != "none" && !TryWallclips) throw new NotSupportedException("Unknown search technique.");
             if ((DisabledUpgrades & ~SearchUpgrades.Selectable) != 0) throw new ArgumentException("Unknown search upgrade restriction.");
             if (Mode != "beam" && Mode != "chain" && Mode != "wave") throw new ArgumentException("Unknown search mode.");
+            if (TryWallclips && (Mode == "chain" || (Abilities & SearchAbilities.Jump) == 0))
+                throw new ArgumentException("Wallclip trials need Jump enabled and Beam or Wave search.");
             if (GpuAssist && Mode != "beam") throw new ArgumentException("GPU Assist is available for Beam search.");
             if(CheckpointLookaheadFrames<1||CheckpointLookaheadFrames>20000)throw new ArgumentException("Lookahead must be 1-20000 frames.");
+            if (CheckpointArrivals < 1 || CheckpointArrivals > 8) throw new ArgumentException("Keep 1-8 arrivals per checkpoint.");
             if(UseCheckpointLookahead&&!SecondsPerCheckpoint)throw new ArgumentException("Checkpoint lookahead requires per-checkpoint time budgets.");
             if (Mode == "chain") InputChain.Parse(Chain, Abilities, FrameLimit);
         }
@@ -103,7 +110,12 @@ namespace Igtap.Tas.Core.Search
         public SearchBody[] Geometry = Array.Empty<SearchBody>();
         public string[] Coverage = Array.Empty<string>();
         public FrameInput[] SeedInputs = Array.Empty<FrameInput>();
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool ImproveRoute;
         [JsonIgnore] public CheckpointSearchObjective Objective;
+        [JsonIgnore] internal SearchRoutes Routes;
+        [JsonIgnore] internal bool CollectArrivals;
+        [JsonIgnore] internal GeometryGuide Guide;
         public SearchJob CopyForSearch(){var copy=(SearchJob)MemberwiseClone();copy.Options=Options.Copy();copy.Start=Start.Copy();return copy;}
         public void Validate()
         {
@@ -116,7 +128,11 @@ namespace Igtap.Tas.Core.Search
                 throw new InvalidDataException("Unsupported/incomplete search job.");
             if (Simulator == EngineSearchSpec.Backend) (Engine ?? throw new InvalidDataException("Missing game-code capture.")).Validate();
             else if (Engine != null) throw new InvalidDataException("Engine capture supplied to a static search.");
+            if (Options.TryWallclips && Simulator != EngineSearchSpec.Backend)
+                throw new NotSupportedException("Wallclip trials require the game-code simulator.");
             Options.Validate(Options.StartFrame);
+            if (ImproveRoute && (Options.Mode == "chain" || SeedInputs == null || SeedInputs.Length == 0 || SeedInputs.Length > Options.FrameLimit))
+                throw new InvalidDataException("Route improvement needs a seed within the frame limit and Beam or Wave search.");
             if(Options.Mode=="wave" && Simulator!=EngineSearchSpec.Backend) throw new NotSupportedException("Wave search requires the prepared game-code host.");
             if (Array.IndexOf(new[] { 30, 50, 60, 100, 120, 144, 165, 244, 280 }, Fps) < 0 ||
                 !Movie.Finite(HalfWidth) || !Movie.Finite(HalfHeight) || HalfWidth <= 0 || HalfHeight <= 0 || HalfWidth > 1000 || HalfHeight > 1000 ||
@@ -168,11 +184,15 @@ namespace Igtap.Tas.Core.Search
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public long GpuRollouts, GpuProposals;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public long WallclipTrials;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public string GpuStatus;
         public string Scheduling = "affinity";
         public long Evaluated, SimulatedFrames, Pus, Unsupported, Reached;
         public long ChainCombinations;
         public int Depth, BestFrames = -1;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int ImprovementBaselineFrames;
         public int CheckpointsReached, CheckpointCount;
         public int ActiveCheckpoint,CommittedFrames,StageBestFrames=-1;
         public double StageSeconds,BestScore=double.MaxValue,LookaheadDistance=double.MaxValue;
@@ -180,6 +200,7 @@ namespace Igtap.Tas.Core.Search
         public double Seconds, NearestDistance = double.MaxValue;
         public FrameInput[] Inputs = Array.Empty<FrameInput>();
         public MotionVector[] Path = Array.Empty<MotionVector>();
+        public SearchRoutePreview[] Routes = Array.Empty<SearchRoutePreview>();
         public bool Finished;
         public string[] BlockedExamples = Array.Empty<string>();
         public SearchResult Copy() => (SearchResult)MemberwiseClone();
@@ -249,6 +270,10 @@ namespace Igtap.Tas.Core.Search
         SearchState State { get; }
         void Restore(SearchState snapshot);
         bool Step(FrameInput input, SearchAbilities abilities, out string unsupported);
+    }
+    internal interface IWallclipSearchSimulation
+    {
+        FrameInput[][] WallclipInputs(int framesRemaining);
     }
     // Optional acceleration. Tokens belong to one simulator and must only be
     // captured/restored on its owning worker; they never enter a search job.

@@ -16,7 +16,11 @@ internal static class EnginePackageTests
         string mod = Path.Combine(directory, "Tas.Studio"), data = Path.Combine(mod, "data"), managed = Path.Combine(directory, "Managed");
         string root = EngineHostPackage.BundledPath(data), manifestPath = Path.Combine(root, "package.json");
         Check(!EngineHostPackage.Exists(data), "A normal developer installation does not pretend to have a portable bundle.");
+        string previousBundle = Path.Combine(mod, "Bruteforce");
+        Directory.CreateDirectory(previousBundle);
+        Check(EngineHostPackage.BundledPath(data) == previousBundle, "The original bundle folder stays compatible after the Path finder rename.");
         Directory.CreateDirectory(root); Directory.CreateDirectory(managed);
+        Check(EngineHostPackage.BundledPath(data) == root, "A current PathFinder bundle takes precedence over an older installation.");
         string game = Path.Combine(managed, "Assembly-CSharp.dll"); File.WriteAllText(game, "native game stays unchanged");
         var package = new EngineHostPackage(root, data, managed);
         var files = new List<EngineHostPackage.PackageFile>();

@@ -262,6 +262,29 @@ if (!$simulation.Contains('public sealed class SimSnapshot')) { throw 'Unexpecte
 [IO.File]::WriteAllText($simulationPath, $simulation.Replace('public sealed class SimSnapshot', 'public sealed partial class SimSnapshot'))
 $solverPath = Join-Path $cache 'enginesim\Runtime\OfflineSolver.cs'
 $solver = [IO.File]::ReadAllText($solverPath)
+$loop = '                while (!_owner._stop && !_owner.Spent)'
+$wallclipRoot = @'
+                foreach (var wallclip in _sim.StudioWallclipRootTrials())
+                {
+                    if (_owner._stop || _owner.Spent) break;
+                    Interlocked.Increment(ref _owner.StudioWallclipTrials);
+                    Try(wallclip, "wallclip");
+                }
+'@
+if (($solver.Split([string[]]@($loop),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected Wave worker loop boundary.' }
+$solver = $solver.Replace($loop,$wallclipRoot + "`n" + $loop)
+$burst = '                List<InputTick> inputs = RandomBurst(chosen.Source.ToList(chosen.Length));'
+$wallclipTrial = @'
+                if (_sim.StudioWallclipTrial(from, chosen.Length) is List<InputTick> wallclip)
+                {
+                    var trial = chosen.Source.ToList(chosen.Length);
+                    trial.AddRange(wallclip);
+                    Interlocked.Increment(ref _owner.StudioWallclipTrials);
+                    Try(trial, "wallclip", from);
+                }
+'@
+if (($solver.Split([string[]]@($burst),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected Wave exploration boundary.' }
+$solver = $solver.Replace($burst,$wallclipTrial + "`n" + $burst)
 $solverChanges = [ordered]@{
     'public sealed class OfflineSolver' = 'public sealed partial class OfflineSolver'
     '_sim.Capture(tick)' = '_sim.StudioSearchCapture(tick)'
@@ -269,6 +292,7 @@ $solverChanges = [ordered]@{
     '_sim.Elapsed(' = '_sim.StudioSearchElapsed('
     '_sim.Fingerprint()' = '_sim.StudioSearchFingerprint()'
     '_sim.Engine.InputsExhausted' = '_sim.StudioSearchInputsExhausted'
+    'float distance = _guide != null ? _guide.Distance(_sim.PlayerAtCapture, _waypoints) : _goalMode ? GoalDistance(_sim) : float.NaN;' = 'float distance = _sim.StudioGuideDistance?.Invoke(_waypoints) ?? (_guide != null ? _guide.Distance(_sim.PlayerAtCapture, _waypoints) : _goalMode ? GoalDistance(_sim) : float.NaN);'
     '_goalMode = sim.Goals != null;' = '_goalMode = sim.Goals != null && !sim.StudioHasCheckpoints;'
     'List<InputTick> inputs = _runInputs;' = 'if (_sim.StudioHasCheckpoints) _waypoints = _sim.StudioCheckpoint; List<InputTick> inputs = _runInputs;'
     'if (path.Step(_sim.PlayerStepFrom, p, _sim.Progress, ref _waypoints, !path.OnCourseOnly || _sim.TimingCourse() != null)) _avoided = true;' = 'if (_sim.StudioHasCheckpoints) _waypoints = _sim.StudioCheckpoint; else if (path.Step(_sim.PlayerStepFrom, p, _sim.Progress, ref _waypoints, !path.OnCourseOnly || _sim.TimingCourse() != null)) _avoided = true;'

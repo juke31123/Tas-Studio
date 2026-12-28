@@ -9,12 +9,15 @@ namespace IGTAP.EngineSim
     {
         // Worker-owned native frame/scheduler state; never exported as a route.
         internal StudioSnapshot StudioFrame;
+        internal List<InputTick>[] StudioWallclipTrials;
+        internal int NextStudioWallclipTrial;
     }
     public sealed partial class OfflineSolver
     {
         public readonly ConcurrentQueue<Exception> StudioErrors = new ConcurrentQueue<Exception>();
         public int StudioArchiveCells => System.Threading.Volatile.Read(ref _cells);
         public bool StudioStopped => _stop;
+        public long StudioWallclipTrials;
     }
     public sealed partial class Simulation
     {
@@ -25,6 +28,33 @@ namespace IGTAP.EngineSim
         private float _studioSearchX, _studioSearchY, _studioSearchRadius;
         private bool _studioSearchExhausted;
         private Func<int,float> _studioSearchRank;
+        private Func<int, List<InputTick>[]> _studioWallclipInputs;
+        public Func<int, float> StudioGuideDistance;
+        public Action<IReadOnlyList<InputTick>, int, int, Vector2, float, bool> StudioSearchTrail;
+
+        public void ConfigureStudioWallclips(Func<int, List<InputTick>[]> inputs) => _studioWallclipInputs = inputs;
+
+        internal List<InputTick>[] StudioWallclipRootTrials()
+        {
+            if (_studioWallclipInputs == null || _studioSearchStop()) return Array.Empty<List<InputTick>>();
+            RestoreStudioState(_studioSearchRoot);
+            return _studioWallclipInputs(_studioSearchHorizon);
+        }
+
+        internal List<InputTick> StudioWallclipTrial(SimSnapshot from, int frame)
+        {
+            if (_studioWallclipInputs == null || from.StudioFrame == null || from.Tick != frame ||
+                frame + 1 >= _studioSearchHorizon || _studioSearchStop()) return null;
+            // An archived state needs one wall check. Reusing the state should
+            // try the next distinct sequence instead of replaying the same one.
+            if (from.StudioWallclipTrials == null)
+            {
+                RestoreStudioState(from.StudioFrame);
+                from.StudioWallclipTrials = _studioWallclipInputs(_studioSearchHorizon - frame);
+            }
+            return from.NextStudioWallclipTrial == from.StudioWallclipTrials.Length ? null :
+                from.StudioWallclipTrials[from.NextStudioWallclipTrial++];
+        }
 
         public void ConfigureStudioOfflineSearch(Func<StudioInput, bool> advance, Func<bool> stop, int horizon, float x, float y, float radius,Func<int,float> rank=null)
         {
@@ -57,6 +87,8 @@ namespace IGTAP.EngineSim
             RestoreStudioState(state); _studioSearchExhausted = false;
             int stepped = 0, finish = -1;
             string end = "inputs out";
+            Vector2 lastPosition = default;
+            int reached = StudioHasCheckpoints ? StudioCheckpoint : 0;
             if (afterTick?.Invoke(first) != false)
             for (int i = first; i < Math.Min(inputs.Count, _studioSearchHorizon); i++)
             {
@@ -65,12 +97,17 @@ namespace IGTAP.EngineSim
                 if (!_studioSearchAdvance(input)) { end = "Unsupported input or Player death"; break; }
                 stepped++; onStep?.Invoke(i + 1);
                 var body = Physics.PlayerBody(); var origin = WorldOriginInScene;
+                lastPosition = new Vector2(body.px - origin.x, body.py - origin.y);
+                reached = StudioHasCheckpoints ? StudioCheckpoint : 0;
                 double dx = body.px - origin.x - _studioSearchX, dy = body.py - origin.y - _studioSearchY;
                 if (StudioHasCheckpoints?StudioCheckpointsComplete:dx * dx + dy * dy <= _studioSearchRadius * _studioSearchRadius) { finish = i; break; }
                 _studioSearchExhausted = i + 1 >= inputs.Count;
                 if (afterTick?.Invoke(i + 1) == false) break;
             }
-            return new RunResult { Finished = finish >= 0, FinishTick = finish, Time = finish>=0&&_studioSearchRank!=null?_studioSearchRank(_studioFrame-_studioSearchFirst):StudioSearchElapsed(null),
+            float time = finish>=0&&_studioSearchRank!=null?_studioSearchRank(_studioFrame-_studioSearchFirst):StudioSearchElapsed(null);
+            if (stepped > 0) StudioSearchTrail?.Invoke(inputs, first + stepped,
+                finish >= 0 && !StudioHasCheckpoints ? 1 : reached, lastPosition, time, finish >= 0);
+            return new RunResult { Finished = finish >= 0, FinishTick = finish, Time = time,
                 PhysicsTicks = _studioPus - _studioSearchRoot.Pus, Stepped = stepped, EndReason = finish >= 0 ? null : end };
         }
         public static StudioInput StudioSearchInput(InputTick input, StudioInput previous)

@@ -22,7 +22,7 @@ failure. A separate persistent-worker test compares 40 forecasts / 723 native
 frames, including prefix rewinds, hypothetical branch rollback, supersession
 and rejection of deliberately wrong live state. All 3,028 workspace checks pass.
 
-For an existing 0.19.6 recording, update only the packaged `Bruteforce` directory
+For an existing 0.19.6 recording, update only the packaged `PathFinder` directory
 to retain its strict mod fingerprint. The complete 0.19.7 package is for a full
 installation and new recordings; replacing the main DLL/manifest changes that
 fingerprint. The backend update does not migrate or rewrite TAS files.
@@ -62,7 +62,7 @@ on every future frame. A physical press already consumed by the current frame
 is not replayed as another press. Future changes in the movie are not followed.
 
 The private simulator uses the recording's FPS, the current PU phase and the
-vanilla 50 Hz physics schedule. It runs the same game-code backend as Bruteforce,
+vanilla 50 Hz physics schedule. It runs the same game-code backend as Path finder,
 including supported collisions, jumps, wall movement, dash/hitstop transitions,
 refills, zippers and springs. No live player is advanced or restored to produce
 a forecast. Hypothetical movement is rolled back only inside the private world.
@@ -97,7 +97,7 @@ native world inspection still runs on the main thread and can briefly stall a
 large map. Once detached, snapshot serialization and file hashing run on the
 transport worker; no live Unity object is read from that worker.
 The complete package includes the host and runtime; no SDK installation is
-required. Bruteforce suspends the preview so their capture work does not overlap.
+required. Path finder suspends the preview so their capture work does not overlap.
 
 The strongest starting point is enabling at frame 0. Enabling later captures
 the current state, player interpolation endpoints and exact pending player

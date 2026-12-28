@@ -32,8 +32,13 @@ namespace Igtap.Tas.Core.Search
             _dataDirectory = Path.GetFullPath(dataDirectory);
             _managedDirectory = Path.GetFullPath(managedDirectory);
         }
-        public static string BundledPath(string dataDirectory) =>
-            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDirectory)), "Bruteforce");
+        public static string BundledPath(string dataDirectory)
+        {
+            string root = Path.GetDirectoryName(Path.GetFullPath(dataDirectory));
+            string current = Path.Combine(root, "PathFinder");
+            string legacy = Path.Combine(root, "Bruteforce");
+            return Directory.Exists(current) || !Directory.Exists(legacy) ? current : legacy;
+        }
         public static bool Exists(string dataDirectory) => Directory.Exists(BundledPath(dataDirectory));
 
         public PackageManifest Validate(CancellationToken cancellation)
@@ -42,14 +47,14 @@ namespace Igtap.Tas.Core.Search
             if (manifest == null || manifest.Version != 1 || manifest.FrameAdapter != 1 ||
                 !IsHash(manifest.GameSha256) || manifest.ReferenceCommit != "134d96c6011dd729e75f86f95d6fc16382538aff" ||
                 manifest.Files == null || manifest.Files.Length < 1 || manifest.Files.Length > 2000)
-                throw new InvalidDataException("Unsupported Bruteforce package. Install the complete current Tas Studio ZIP.");
+                throw new InvalidDataException("Unsupported Path finder package. Install the complete current Tas Studio ZIP.");
             string game = Path.Combine(_managedDirectory, "Assembly-CSharp.dll");
             if (!File.Exists(game) || !SameHash(HashFile(game), manifest.GameSha256))
-                throw new InvalidDataException("This Bruteforce package was built for a different game version. Install a matching Tas Studio update.");
+                throw new InvalidDataException("This Path finder package was built for a different game version. Install a matching Tas Studio update.");
             if (!string.IsNullOrEmpty(manifest.RechargeOriginalSha256) &&
                 (!IsHash(manifest.RechargeOriginalSha256) || !File.Exists(game + ".recharge-original") ||
                  !SameHash(HashFile(game + ".recharge-original"), manifest.RechargeOriginalSha256)))
-                throw new InvalidDataException("The original game assembly differs from this Bruteforce build. Repair Recharge or install the matching Tas Studio update.");
+                throw new InvalidDataException("The original game assembly differs from this Path finder build. Repair Recharge or install the matching Tas Studio update.");
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in manifest.Files)
             {
@@ -58,17 +63,17 @@ namespace Igtap.Tas.Core.Search
                     file.Path.IndexOf('\\') >= 0 || file.Path.IndexOf(':') >= 0 || file.Path.StartsWith("/") ||
                     file.Path.EndsWith("/") || Array.Exists(file.Path.Split('/'), p => p == ".." || p == "." || p.Length == 0) ||
                     !names.Add(file.Path) || string.Equals(Path.GetFileName(file.Path), "Assembly-CSharp.dll", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Invalid file entry in Bruteforce package.");
+                    throw new InvalidDataException("Invalid file entry in Path finder package.");
                 string path = Path.Combine(_directory, file.Path.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(path) || !SameHash(HashFile(path), file.Sha256))
-                    throw new InvalidDataException("Missing or changed Bruteforce file: " + file.Path + ". Extract the complete ZIP again.");
+                    throw new InvalidDataException("Missing or changed Path finder file: " + file.Path + ". Extract the complete ZIP again.");
             }
             foreach (string required in new[] {
                 "Host/TasStudio.EngineHost.exe", "Host/TasStudio.EngineHost.dll", "Host/IGTAP.UnityShim.dll",
                 "Host/IGTAP.EngineSim.Runtime.dll", "Host/IGTAP.Box2D.dll", "Host/hostpolicy.dll", "Host/coreclr.dll",
                 "Prepare/IGTAP.EngineSim.Prep.exe", "Prepare/Mono.Cecil.dll", "Prepare/hostpolicy.dll", "Prepare/coreclr.dll",
                 "cuts.txt", "hooks.txt", "static-allow.txt" })
-                if (!names.Contains(required)) throw new InvalidDataException("Incomplete portable Bruteforce package: " + required);
+                if (!names.Contains(required)) throw new InvalidDataException("Incomplete portable Path finder package: " + required);
             return manifest;
         }
         public string Prepare(CancellationToken cancellation)
@@ -95,7 +100,7 @@ namespace Igtap.Tas.Core.Search
                 "retarget", _managedDirectory, staging, Path.Combine(_directory, "cuts.txt"), Path.Combine(_directory, "hooks.txt"),
                 Path.Combine(host, "IGTAP.UnityShim.dll"), Path.Combine(_directory, "static-allow.txt") }, cancellation);
             string generated = Path.Combine(staging, "Assembly-CSharp.dll");
-            if (!File.Exists(generated)) throw new InvalidDataException("Bruteforce setup did not generate the local game assembly.");
+            if (!File.Exists(generated)) throw new InvalidDataException("Path finder setup did not generate the local game assembly.");
             cancellation.ThrowIfCancellationRequested();
             string temporary = Path.Combine(host, "Assembly-CSharp.dll.setup-" + Guid.NewGuid().ToString("N"));
             try
@@ -125,17 +130,17 @@ namespace Igtap.Tas.Core.Search
             {
                 process.OutputDataReceived += (sender, line) => record(line.Data);
                 process.ErrorDataReceived += (sender, line) => record(line.Data);
-                if (!process.Start()) throw new IOException("Could not start local Bruteforce setup.");
+                if (!process.Start()) throw new IOException("Could not start local Path finder setup.");
                 try
                 {
                     process.BeginOutputReadLine(); process.BeginErrorReadLine(); var time = Stopwatch.StartNew();
                     while (!process.WaitForExit(100))
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        if (time.Elapsed.TotalMinutes > 5) throw new TimeoutException("Local Bruteforce setup timed out.");
+                        if (time.Elapsed.TotalMinutes > 5) throw new TimeoutException("Local Path finder setup timed out.");
                     }
                     process.WaitForExit(); cancellation.ThrowIfCancellationRequested();
-                    if (process.ExitCode != 0) throw new InvalidDataException("Local Bruteforce setup failed: " + output);
+                    if (process.ExitCode != 0) throw new InvalidDataException("Local Path finder setup failed: " + output);
                 }
                 catch { if (!process.HasExited) { process.Kill(); process.WaitForExit(2000); } throw; }
             }

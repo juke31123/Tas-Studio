@@ -19,6 +19,13 @@ internal static class SearchTests
         int count = 0;
         void Check(bool value, string message) { if (!value) throw new Exception(message); count++; }
         void Reject(Action action, string message) { try { action(); } catch { count++; return; } throw new Exception("Expected rejection: " + message); }
+        void CheckMirroredTrials(FrameInput[][] right, FrameInput[][] left, string message)
+        {
+            Check(right.Length > 0 && right.Length == left.Length && right.Zip(left, (rightTrial, leftTrial) =>
+                rightTrial.Length == leftTrial.Length && rightTrial.Zip(leftTrial, (r, l) =>
+                    r.X == -l.X && r.Y == l.Y && r.Held == l.Held && r.ExactEdges == l.ExactEdges &&
+                    r.Press == l.Press && r.Release == l.Release).All(match => match)).All(match => match), message);
+        }
         string path = Path.Combine(Path.GetTempPath(), "tas-search-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -26,6 +33,61 @@ internal static class SearchTests
             var bad = FlatJob(); bad.Options.GoalX = float.NaN; Reject(bad.Validate, "Non-finite goal");
             bad = FlatJob(); bad.Options.Workers = 0; Reject(bad.Validate, "Zero workers");
             bad = FlatJob(); bad.Options.GlitchPolicy = "all"; Reject(bad.Validate, "Unsupported glitch simulation");
+            bad = FlatJob(); bad.Options.GlitchPolicy = SearchOptions.WallclipPolicy; bad.Options.Abilities = SearchAbilities.Jump;
+            bad.Options.Validate(0);
+            Reject(bad.Validate, "Wallclip trials need the game-code simulator");
+            bad.Options.Mode = "chain";
+            Reject(() => bad.Options.Validate(0), "Exhaustive search preserves the authored chain");
+            bad.Options.Mode = "beam"; bad.Options.Abilities = SearchAbilities.None;
+            Reject(() => bad.Options.Validate(0), "Wallclip trials respect the Jump permission");
+            foreach (int fps in new[] { 30, 50, 144, 280 })
+            {
+                double phase = FrameTiming.InitialPhase(fps);
+                var rightWall = WallclipInputs.ForWall(1, true, -1, fps, phase, 1, 5).ToArray();
+                Check(rightWall.Length > 0 && rightWall.All(rows => rows.Length <= 5 && !rows[0].Down(Buttons.Jump) &&
+                    rows.Skip(1).Any(i => i.Down(Buttons.Jump))), "Each trial releases and re-presses Jump within its frame budget");
+                foreach (bool launch in new[] { false, true })
+                {
+                    var rightSetups = WallclipInputs.Setups(1, launch, true, fps, phase, 1, 3, 5, 8, 65).ToArray();
+                    var leftSetups = WallclipInputs.Setups(-1, launch, true, fps, phase, 1, 3, 5, 8, 65).ToArray();
+                    CheckMirroredTrials(rightSetups, leftSetups, $"Active wallclip setups mirror at {fps} FPS");
+                    Check(rightSetups.All(rows => {
+                        int away = Array.FindIndex(rows, row => row.X < 0);
+                        int toward = Array.FindIndex(rows, away + 1, row => row.X > 0);
+                        return rows.Length <= 65 && rows[0].X == 1 && away > 0 && toward > away &&
+                            !rows[toward].Down(Buttons.Jump) &&
+                            rows.Skip(toward + 1).Any(row => row.Down(Buttons.Jump)) &&
+                            rows.Take(away).Any(row => row.Down(Buttons.Jump)) && rows[0].Down(Buttons.Jump) != launch;
+                    }), $"Wallclip setup lines up, turns away, returns and re-presses Jump at {fps} FPS");
+                }
+                var crossUnder = WallclipInputs.CrossUnder(1, true, true, fps, phase, 1, 4, 9, 80).ToArray();
+                CheckMirroredTrials(crossUnder, WallclipInputs.CrossUnder(-1, true, true, fps, phase, 1, 4, 9, 80).ToArray(),
+                    $"Overhang approaches mirror at {fps} FPS");
+                Check(crossUnder.All(rows => {
+                    int turn = Array.FindIndex(rows, row => row.X < 0);
+                    return turn > 1 && rows[0].X == 1 && !rows[0].Down(Buttons.Jump) &&
+                        rows.Take(turn).Any(row => row.X == 0 && row.Down(Buttons.Jump)) &&
+                        !rows[turn].Down(Buttons.Jump) && rows[turn + 1].Down(Buttons.Jump);
+                }), $"Overhang trials cross beneath the wall, slow down, and jump back into its far face at {fps} FPS");
+                foreach (bool facingRight in new[] { false, true })
+                {
+                    CheckMirroredTrials(WallclipInputs.ForWall(1, facingRight, -1, fps, phase, 1, 40).ToArray(),
+                        WallclipInputs.ForWall(-1, !facingRight, -1, fps, phase, 1, 40).ToArray(),
+                        $"Short wallclip trials mirror at {fps} FPS with initial facing right={facingRight}");
+                    foreach (int travelPus in new[] { 0, 2 })
+                    {
+                        CheckMirroredTrials(WallclipInputs.Approach(1, facingRight, -1, true, fps, phase, 1, travelPus, 5, 40).ToArray(),
+                            WallclipInputs.Approach(-1, !facingRight, -1, true, fps, phase, 1, travelPus, 5, 40).ToArray(),
+                            $"Wallclip approaches mirror at {fps} FPS with initial facing right={facingRight} and {travelPus} travel PUs");
+                    }
+                }
+            }
+            Check(!WallclipInputs.ForWall(1, true, 0, 144, 0, 1, 1).Any(), "One frame cannot contain a turn and new jump press");
+            Check(!WallclipInputs.ForWall(1, true, 0, 144, 0, 0, 10).Any(), "No wallclip trials while the game clock is frozen");
+            Check(!WallclipInputs.Setups(1, true, false, 144, 0, 1, 3, 5, 8, 5).Any(),
+                "Wallclip setups require room for the second jump within the remaining frame budget");
+            Check(WallclipInputs.ForWall(1, false, 0, 144, 0, 1, 5).First()[0].X == 1,
+                "The direct wallclip trial turns toward the wall when the player starts facing away");
             bad = FlatJob(); bad.Geometry[0].MinX = float.NegativeInfinity; Reject(bad.Validate, "Bad geometry");
             bad = FlatJob(); bad.Options.DisabledUpgrades = (SearchUpgrades)16; Reject(bad.Validate, "Unknown ability restriction");
             var beforeAbilityUse = new AbilityResources { Dashes = 2, BlueBlocksActive = false };

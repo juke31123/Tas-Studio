@@ -72,6 +72,11 @@ namespace Igtap.Tas.UI
         [DllImport("user32.dll")] internal static extern bool DestroyWindow(IntPtr hwnd);
         [DllImport("user32.dll")] internal static extern bool EnableWindow(IntPtr hwnd, bool enabled);
         [DllImport("user32.dll")] internal static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
+        [DllImport("user32.dll")] internal static extern IntPtr BeginDeferWindowPos(int count);
+        [DllImport("user32.dll")] internal static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] internal static extern bool EndDeferWindowPos(IntPtr batch);
+        [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
         [DllImport("user32.dll")] internal static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
         [DllImport("user32.dll")] internal static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
         [DllImport("user32.dll")] internal static extern bool InvalidateRect(IntPtr hwnd, ref Rect rect, bool erase);
