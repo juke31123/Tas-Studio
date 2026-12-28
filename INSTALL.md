@@ -1,4 +1,4 @@
-# Tas Studio 0.22.0
+# Installing Tas Studio
 
 Open **Path finder** from the desktop Controls window. **Improve Run** uses
 the selected result as a seed for another Beam or Wave pass. The results show
