@@ -44,6 +44,26 @@ internal static class EnginePackageTests
             Check(package.HostPath == Path.Combine(root, "Host", "TasStudio.EngineHost.exe"), "Portable executable stays in this mod installation.");
             manifest.GameSha256 = new string('0', 64); Save(manifest);
             Reject(() => package.Validate(CancellationToken.None), "A different native game build must fail before executing preparation.");
+            string cleanGame = File.ReadAllText(game);
+            string original = game + ".recharge-original";
+            var vanillaPackage = Fresh();
+            File.Copy(game, original);
+            File.WriteAllText(game, "Recharge launch deployment");
+            Save(vanillaPackage);
+            Check(package.Validate(CancellationToken.None).Files.Length == files.Count,
+                "A package built from the clean game can prepare the Recharge deployment when the original matches.");
+            var moddedPackage = Fresh();
+            moddedPackage.RechargeOriginalSha256 = EngineHostPackage.HashFile(original);
+            Save(moddedPackage);
+            File.WriteAllText(game, "Different Recharge launch deployment");
+            Check(package.Validate(CancellationToken.None).Files.Length == files.Count,
+                "A loader-only update can prepare again when the original still matches.");
+            File.WriteAllText(original, "different original");
+            Reject(() => package.Validate(CancellationToken.None), "An unrelated original cannot be used to prepare a modded deployment.");
+            File.WriteAllText(game, cleanGame);
+            Check(package.Validate(CancellationToken.None).Files.Length == files.Count,
+                "A package built from a modded launch can prepare the matching clean deployment.");
+            File.Delete(original);
             manifest = Fresh(); manifest.ReferenceCommit = new string('0', 40); Save(manifest);
             Reject(() => package.Validate(CancellationToken.None), "An unsupported reference runtime is rejected.");
             manifest = Fresh(); manifest.Files = new[] { files[0] }; Save(manifest);

@@ -55,6 +55,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
     private AbilityResources _resources;
     private bool _observing;
     private string _policyFailure;
+    private MotionVector _zonePosition;
     private int _beforeOrbDashes, _beforeOrbJumps;
     private static readonly FieldInfo GroundLayers = Field("groundRaycastLayer");
     public SearchState State { get; private set; }
@@ -72,6 +73,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         bool launch = player.onGround;
         bool heldJump = (_simulation.StudioHeldButtons & (int)(Buttons.Jump | Buttons.Jump2)) != 0;
         bool preserveAscent = heldJump || (!launch && (bool)JumpCut.GetValue(player));
+        bool justJumped = !launch && (bool)RecentJump.GetValue(player) && (bool)NormalJump.GetValue(player);
         float upwardSpeed = launch ? player.jumpForce : Math.Max(0, player.Velocity.y);
         float gravity = Math.Max(1f, player.gravity);
         float apex = Math.Min(280f, upwardSpeed * upwardSpeed * FrameTiming.NativePuSeconds / (2 * gravity));
@@ -82,19 +84,44 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         List<FrameInput[]> trials = null;
         for (int side = -1; side <= 1; side += 2)
         {
-            float WallAt(float height, float range = setupRange)
+            RaycastHit2D TraceWall(float height, float range)
             {
                 var hit = _simulation.Physics.Raycast(position + new Vector2(0, height), new Vector2(side, 0), range, layers);
                 return hit.collider != null && !hit.collider.isTrigger && Math.Abs(hit.normal.x) >= .9f
-                    ? hit.distance : float.PositiveInfinity;
+                    ? hit : default;
             }
-            float gap = Math.Min(WallAt(-18f), WallAt(8f));
+            float WallAt(float height, float range = setupRange)
+            {
+                var hit = TraceWall(height, range);
+                return hit.collider != null ? hit.distance : float.PositiveInfinity;
+            }
+            var lower = TraceWall(-18f, setupRange);
+            var upper = TraceWall(8f, setupRange);
+            var wall = lower.collider != null && (upper.collider == null || lower.distance <= upper.distance) ? lower : upper;
+            float gap = wall.collider != null ? wall.distance : float.PositiveInfinity;
             float progressPerPu = Math.Max(1f, Math.Max(side * player.Velocity.x, player.runSpeed * 6f) * FrameTiming.NativePuSeconds);
             if (!launch && gap <= 28f)
             {
                 trials ??= new List<FrameInput[]>();
-                trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.ForWall(side, player.facingRight, player.MoveAxis.y,
-                    fps, phase, scale, framesRemaining));
+                // A zero-distance ray starts inside terrain and supplies no face.
+                var wallBody = wall.collider.attachedRigidbody;
+                float? wallX = gap > 0 && (wallBody == null || wallBody.bodyType == RigidbodyType2D.Static) && side * wall.normal.x <= -.99f
+                    ? wall.point.x - _simulation.WorldOriginInScene.x : (float?)null;
+                if (justJumped && player.Velocity.y > 0)
+                {
+                    var reclips = ReclipInputs(side, player.MoveAxis.y, heldJump, framesRemaining).ToList();
+                    if (wallX.HasValue && player.Velocity.y >= .9f * player.jumpForce && reclips.Count > 1)
+                        RankReclips(reclips, _simulation.CaptureStudioState(), PreviousSearchInput(), side, wallX.Value, -1, scale);
+                    trials.AddRange(reclips);
+                }
+                var direct = Igtap.Tas.Core.Search.WallclipInputs.ForWall(side, player.facingRight, player.MoveAxis.y,
+                    fps, phase, scale, framesRemaining).ToArray();
+                trials.AddRange(direct);
+                if (_job.WallclipTime != null && direct.Length > 0)
+                    ConsiderWallclipTime(apex, player.jumpForce, gravity, setupRange);
+                if (!justJumped && !player.OnWall && player.Velocity.y <= 220f &&
+                    framesRemaining >= Math.Max(8, fps / 12))
+                    AddLinkedWallclips(trials, direct, side, framesRemaining, wallX, scale);
             }
 
             if (gap > 28f && apex > 45f && framesRemaining >= 8)
@@ -164,6 +191,186 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         return trials?.ToArray() ?? Array.Empty<FrameInput[]>();
     }
 
+    private void ConsiderWallclipTime(float ascent, float jumpForce, float gravity, float lateralRange)
+    {
+        int checkpoint = Math.Max(State.Checkpoint, _simulation.StudioCheckpoint);
+        var options = _job.Options;
+        var points = options.Checkpoints;
+        if (checkpoint >= Math.Max(1, points.Length)) return;
+        var goal = points.Length == 0 ? null : points[checkpoint];
+        var position = WorldPosition();
+        float riseNeeded = (goal?.Y ?? options.GoalY) - position.Y;
+        float radius = goal?.Radius ?? options.GoalRadius;
+        // The native wall rays already found a face reachable by a real
+        // turn-and-jump trial. Estimate whether it can help at this point.
+        float jumpRise = jumpForce * jumpForce * FrameTiming.NativePuSeconds / (2 * gravity);
+        if (riseNeeded > 0 && riseNeeded <= ascent + 2 * jumpRise + radius &&
+            Math.Abs((goal?.X ?? options.GoalX) - position.X) <= lateralRange + radius)
+            _job.WallclipTime.Consider(checkpoint);
+    }
+
+    private IEnumerable<FrameInput[]> ReclipInputs(int side, float y, bool heldJump, int remaining, bool turnOnTakeoff = false)
+    {
+        var player = _simulation.Player;
+        float acceleration = Math.Max(1, player.runSpeed * 10 / Math.Max(1, _job.Parameters.FramesToTopSpeed));
+        float gravity = Math.Max(1, player.gravity);
+        int escapePus = Math.Min(6, Math.Max(1, 1 + (int)(side * player.Velocity.x / (2 * acceleration))));
+        int cutPus = Math.Max(1, 1 + (int)Math.Ceiling((player.Velocity.y - 580f) / gravity));
+        int apexPus = Math.Max(1, (int)Math.Ceiling((player.Velocity.y - 200f) / gravity));
+        return Igtap.Tas.Core.Search.WallclipInputs.Reclip(side, y, heldJump, _job.Fps,
+            _simulation.StudioPhase, UnityEngine.Time.timeScale, escapePus, cutPus, apexPus, remaining,
+            facingAway: turnOnTakeoff || player.facingRight != (side > 0));
+    }
+
+    private FrameInput PreviousSearchInput() => new FrameInput { Held = (Buttons)_simulation.StudioHeldButtons };
+
+    private void AddLinkedWallclips(List<FrameInput[]> trials, FrameInput[][] direct, int side, int remaining, float? wallX, float scale)
+    {
+        // Build continuations from an actual jump frame. A search archive may
+        // otherwise keep only a later sample, after contact has pushed us away.
+        if (direct.Length == 0 || _cancel()) return;
+        var player = _simulation.Player;
+        float startX = _simulation.Physics.PlayerBody().px;
+        var snapshot = _simulation.CaptureStudioState();
+        bool historyValid = _historyValid;
+        var prior = PreviousSearchInput();
+        try
+        {
+            for (int attempt = 0; attempt < Math.Min(2, direct.Length); attempt++)
+            {
+                if (attempt != 0) _simulation.RestoreStudioState(snapshot);
+                var rows = direct[attempt];
+                var previous = prior;
+                for (int i = 0; i < Math.Min(rows.Length, remaining - 3); i++)
+                {
+                    float before = player.Velocity.y;
+                    if (!StepNative(rows[i], previous, _job.Options.Abilities, out _)) break;
+                    previous = rows[i];
+                    if (Math.Abs(_simulation.Physics.PlayerBody().px - startX) > 10f) break;
+                    if (player.Velocity.y - before < player.jumpForce * .4f ||
+                        !(bool)NormalJump.GetValue(player) || !(bool)RecentJump.GetValue(player)) continue;
+                    int variation = 0;
+                    var linkedTrials = new List<FrameInput[]>();
+                    FrameInput[] earlierTurn = null;
+                    foreach (var reclip in ReclipInputs(side, previous.Y, previous.Down(Buttons.Jump), remaining - i - 1,
+                        turnOnTakeoff: true))
+                    {
+                        var linked = new FrameInput[i + 1 + reclip.Length];
+                        Array.Copy(rows, linked, i + 1);
+                        Array.Copy(reclip, 0, linked, i + 1, reclip.Length);
+                        // The jump PU ran before this frame's input update.
+                        // A neutral continuation can use that very input
+                        // update to turn out before the next PU pushes us away.
+                        bool exitEarly = variation++ % 2 == 0;
+                        if (reclip[0].X == 0 ? player.facingRight == (side > 0) : exitEarly)
+                            linked[i].X = -side;
+                        linkedTrials.Add(linked);
+                        if (wallX.HasValue && i > 0 && earlierTurn == null && reclip[0].X == 0 &&
+                            linked[i].X == -side && linked[i - 1].X != -side)
+                        {
+                            earlierTurn = (FrameInput[])linked.Clone();
+                            earlierTurn[i - 1].X = -side;
+                            earlierTurn[i].X = 0;
+                        }
+                    }
+                    if (wallX.HasValue && linkedTrials.Count > 1)
+                        RankReclips(linkedTrials, snapshot, prior, side, wallX.Value, i, scale, earlierTurn);
+                    trials.AddRange(linkedTrials);
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            _simulation.RestoreStudioState(snapshot);
+            _historyValid = historyValid;
+        }
+    }
+
+    private void RankReclips(List<FrameInput[]> trials, StudioSnapshot root, FrameInput prior, int side, float wallX,
+        int takeoffFrame, float scale, FrameInput[] earlierTurn = null)
+    {
+        // Compare the first few PUs of coasting. Prefixes shared by several
+        // return timings need only one rollout.
+        int sampleFrames = Math.Min(24, (int)Math.Ceiling(2 * FrameTiming.PuSeconds * _job.Fps / scale) + 2);
+        int end = takeoffFrame + 1 + sampleFrames;
+        var scored = new List<(FrameInput[] Rows, float Cost)>();
+        var player = _simulation.Player;
+        var observer = _simulation.StudioSample;
+        bool historyValid = _historyValid;
+        float score = 0;
+        int frame = 0, samples = 0;
+        bool jumped = false;
+        void Sample(int pu, string phase)
+        {
+            observer?.Invoke(pu, phase);
+            if (phase != "after-pu" || frame <= takeoffFrame || !jumped) return;
+            var body = _simulation.Physics.PlayerBody();
+            float edge = _simulation.Physics.StudioPlayerColliderEdge(side) - _simulation.WorldOriginInScene.x;
+            score = Math.Max(score, Igtap.Tas.Core.Search.WallclipInputs.ClearanceCost(side, wallX, edge, body.vx));
+            samples++;
+        }
+        bool SamePrefix(FrameInput[] a, FrameInput[] b)
+        {
+            for (int i = 0; i < end; i++)
+                if (a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Held != b[i].Held) return false;
+            return true;
+        }
+        bool CanProbe(FrameInput[] rows)
+        {
+            if (rows.Length <= end) return false;
+            for (int i = takeoffFrame + 1; i < end; i++)
+                if (rows[i].X == side) return false;
+            return true;
+        }
+        float Probe(FrameInput[] rows)
+        {
+            if (!CanProbe(rows) || _cancel()) return float.PositiveInfinity;
+            foreach (var prefix in scored)
+                if (SamePrefix(rows, prefix.Rows)) return prefix.Cost;
+            _simulation.RestoreStudioState(root);
+            var previous = prior;
+            score = 0;
+            samples = 0;
+            jumped = takeoffFrame < 0;
+            for (frame = 0; frame < end; frame++)
+            {
+                float before = player.Velocity.y;
+                if (!StepNative(rows[frame], previous, _job.Options.Abilities, out _)) return float.PositiveInfinity;
+                if (!jumped && player.Velocity.y - before >= player.jumpForce * .4f &&
+                    (bool)NormalJump.GetValue(player) && (bool)RecentJump.GetValue(player)) jumped = true;
+                previous = rows[frame];
+            }
+            return samples > 0 && player.facingRight != (side > 0) ? score : float.PositiveInfinity;
+        }
+        try
+        {
+            _simulation.StudioSample = Sample;
+            foreach (var rows in trials)
+                if (CanProbe(rows)) scored.Add((rows, Probe(rows)));
+            if (earlierTurn != null)
+            {
+                float cost = Probe(earlierTurn);
+                if (!float.IsPositiveInfinity(cost))
+                {
+                    scored.Add((earlierTurn, cost));
+                    trials.Add(earlierTurn);
+                }
+            }
+        }
+        finally
+        {
+            _simulation.StudioSample = observer;
+            _simulation.RestoreStudioState(root);
+            _historyValid = historyValid;
+        }
+        // Try the closest paths first while retaining all existing timings.
+        var priority = scored.Where(row => !float.IsPositiveInfinity(row.Cost))
+            .OrderBy(row => row.Cost).Select(row => row.Rows).ToArray();
+        foreach (var rows in priority) trials.Remove(rows);
+        trials.InsertRange(0, priority);
+    }
+
     private static int BrakeAtWall(float distance, float velocity, float speed, float framesToTopSpeed)
     {
         float acceleration = Math.Max(1, speed / Math.Max(1, framesToTopSpeed));
@@ -224,6 +431,8 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         AdditionalVelocityResiduals=validator.AdditionalVelocityResiduals;
         using(var world=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"world.json")))) _simulation.ConfigureStudioSearchGuards(world.RootElement,prefix.CaptureSprings,prefix.CaptureUpgrades);
         _simulation.StudioAfterMovement=ObserveResources;
+        if (_job.Options.ForbiddenZones.Length != 0)
+            _simulation.StudioSample = (_, phase) => { if (_observing && phase == "after-pu") ObserveForbiddenZones(); };
         if ((_job.Options.DisabledUpgrades & (SearchUpgrades.Zippers | SearchUpgrades.RefillOrbs)) != 0)
             _simulation.Physics.StudioMessage = ObserveUpgradeContact;
         _root=_simulation.CaptureStudioState();
@@ -239,6 +448,19 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         var now=Resources();
         _policyFailure ??= now.DisabledUse(_resources, _job.Options);
         _resources=now;
+    }
+    private MotionVector WorldPosition()
+    {
+        var body = _simulation.Physics.PlayerBody();
+        var origin = _simulation.WorldOriginInScene;
+        return new MotionVector(body.px - origin.x, body.py - origin.y);
+    }
+
+    private void ObserveForbiddenZones()
+    {
+        var position = WorldPosition();
+        _policyFailure ??= ForbiddenZone.BlockedBy(_job.Options.ForbiddenZones, _zonePosition, position);
+        _zonePosition = position;
     }
 
     private void ObserveUpgradeContact(MonoBehaviour target, int message, object argument, bool after)
@@ -395,7 +617,15 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         {
             _historyValid=false;
             _resources=Resources(); _policyFailure=null; _observing=true;
+            bool restricted = _job.Options.ForbiddenZones.Length != 0;
+            if (restricted)
+            {
+                _zonePosition = WorldPosition();
+                unsupported = ForbiddenZone.BlockedBy(_job.Options.ForbiddenZones, _zonePosition, _zonePosition);
+                if (unsupported != null) return false;
+            }
             _simulation.StepStudioFrame(EngineFixture.Input(input,previous)); ObserveResources();
+            if (restricted) ObserveForbiddenZones();
             if(_policyFailure!=null) { unsupported=_policyFailure; return false; }
             if(!Resources().Alive) return false;
             return true;

@@ -190,8 +190,10 @@ runtime. Extract the complete ZIP into `Recharge/Mods` and use Path finder norma
 On first search, **Preparing simulator** creates its local game-code copy from
 your installed game, then starts the search. No Git, SDK, manual registration or
 separate .NET installation is needed. Cancel also cancels preparation.
-Your installed game assemblies are read only; the generated copy stays inside
-the mod's `PathFinder/Host` directory. A changed game version requires a matching
+Path finder checks the original game build and prepares a fresh copy if
+Recharge changes the deployed game DLL. Setup reads your installed game
+assemblies and writes the generated copy to the mod's `PathFinder/Host`
+directory. A changed game version requires a matching
 Tas Studio package. Keep the entire `PathFinder` folder when installing/updating.
 
 New in 0.12.0: select **Wave search**, **Beam search**, or

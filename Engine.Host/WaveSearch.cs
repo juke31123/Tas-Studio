@@ -22,7 +22,7 @@ internal static class WaveSearch
         var forced=options.Checkpoints.Length==0?null:new OfflineSolver.ForcedPath();
         if(forced!=null)foreach(var checkpoint in options.Checkpoints)forced.Via.Add(new OfflineSolver.Box(new WorldPos(checkpoint.X-checkpoint.Radius,checkpoint.Y-checkpoint.Radius),new WorldPos(checkpoint.X+checkpoint.Radius,checkpoint.Y+checkpoint.Radius)));
         long pus = 0, unsupported = 0,lookaheadFrames=0;
-        bool Stop() => cancel() || watch.Elapsed.TotalSeconds >= options.Seconds;
+        bool Stop() => cancel() || (job.WallclipTime?.Expired() ?? watch.Elapsed.TotalSeconds >= options.Seconds);
         bool Allowed(InputTick i) => float.IsFinite(i.x) && float.IsFinite(i.y) && Math.Abs(i.x) <= 1 && Math.Abs(i.y) <= 1 &&
             (!i.held || (options.Abilities & SearchAbilities.Jump) != 0) && (!i.dash || (options.Abilities & SearchAbilities.Dash) != 0) &&
             !i.reset && i.pause == 0 && i.pauseTick == 0 && i.pauseFrame == 0 && i.dashJump == 0 && i.springDash == 0 &&
@@ -68,6 +68,7 @@ internal static class WaveSearch
                 };
             if (job.Routes != null)
                 sim.StudioSearchTrail = (inputs, length, progress, position, time, finished) => {
+                    job.WallclipTime?.Reached(progress);
                     var point = new MotionVector(position.x, position.y);
                     double distance = route.DistanceToNext(progress, point);
                     double rank = finished ? time * job.Fps : length;
@@ -107,6 +108,7 @@ internal static class WaveSearch
             result.ArchiveCells = solver.StudioArchiveCells; result.Splices = Interlocked.Read(ref solver.Splices);
             result.PlateauDrifts = Interlocked.Read(ref solver.Drifts); result.StateHits = Interlocked.Read(ref solver.StateHits); result.StateReplays = Interlocked.Read(ref solver.StateReplays);
             result.WallclipTrials = Interlocked.Read(ref solver.StudioWallclipTrials);
+            result.WallclipExtraSeconds = job.WallclipTime?.AddedSeconds ?? 0;
             result.CheckpointCount=route.Count;result.CheckpointsReached=forced==null?(result.Inputs.Length>0?1:0):solver.MostWaypoints;
             result.Seconds = watch.Elapsed.TotalSeconds; result.Finished = done; progress?.Invoke(result.Copy());
         }

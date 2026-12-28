@@ -23,12 +23,13 @@ namespace Igtap.Tas.UI
         private IntPtr _handle;
         private volatile bool _close;
         private readonly N.WindowProc _procedure;
+        private N.WindowSizeState _windowSize;
         private readonly Dictionary<int, IntPtr> _controls = new Dictionary<int, IntPtr>();
         private readonly List<Control> _layout = new List<Control>();
         private readonly Dictionary<int, bool> _availability = new Dictionary<int, bool>();
         private readonly Dictionary<int,string> _labels=new Dictionary<int,string>();
         private readonly HashSet<int> _readOnlyText=new HashSet<int>();
-        private IntPtr _background, _normalFont, _monoFont;
+        private IntPtr _normalFont, _monoFont;
         private readonly NativeTheme _theme = new NativeTheme();
         private float _scale = 1;
         private int _tab;
@@ -74,9 +75,9 @@ namespace Igtap.Tas.UI
                 // Set DPI awareness only for this UI thread, never the game process.
                 dpi = N.SetThreadDpiAwarenessContext(new IntPtr(-4));
                 _theme.Scale(1);
-                _background = N.CreateSolidBrush(Back);
-                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Procedure = Marshal.GetFunctionPointerForDelegate(_procedure),
-                    Instance = instance, Cursor = N.LoadCursor(IntPtr.Zero, new IntPtr(32512)), Background = _background, Name = className };
+                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Style = N.RedrawOnResize,
+                    Procedure = Marshal.GetFunctionPointerForDelegate(_procedure), Instance = instance,
+                    Cursor = N.LoadCursor(IntPtr.Zero, new IntPtr(32512)), Name = className };
                 if (N.RegisterClassEx(ref wc) == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
                 registered = true;
                 IntPtr hwnd = N.CreateWindowEx(0, className, "Tas Studio - Controls", 0x02CF0000,
@@ -143,8 +144,7 @@ namespace Igtap.Tas.UI
                 _trajectorySequence = _trajectoryRefreshSequence = 0; _trajectoryEditDirty = false;
                 _theme.Dispose();
                 if (registered) N.UnregisterClass(className, instance);
-                if (_background != IntPtr.Zero) N.DeleteObject(_background);
-                _normalFont = _monoFont = _background = IntPtr.Zero;
+                _normalFont = _monoFont = IntPtr.Zero;
                 if (dpi != IntPtr.Zero) N.SetThreadDpiAwarenessContext(dpi);
             }
         }
@@ -156,7 +156,10 @@ namespace Igtap.Tas.UI
                 {
                     case 0x10: _close = true; _channel.IsOpen = false; N.DestroyWindow(hwnd); return IntPtr.Zero; // WM_CLOSE
                     case 0x2: _tooltips?.Dispose(); _tooltips = null; N.KillTimer(hwnd, new UIntPtr(1)); Interlocked.Exchange(ref _handle, IntPtr.Zero); N.PostQuitMessage(0); return IntPtr.Zero;
-                    case 0x5: if (_controls.Count > 0) Layout(); return IntPtr.Zero;
+                    case 0x5: if (_windowSize.ClientSizeChanged(lp)) Layout(); return IntPtr.Zero;
+                    case N.WindowPosChanging: return N.PrepareWindowPosition(hwnd, wp, lp);
+                    case N.EnterSizeMove: _windowSize.BeginDrag(); return IntPtr.Zero;
+                    case N.ExitSizeMove: _windowSize.EndDrag(hwnd); return IntPtr.Zero;
                     case 0x24:
                         var size = Marshal.PtrToStructure<N.MinMax>(lp);
                         size.MinTrack.X = (int)(820 * _scale); size.MinTrack.Y = (int)(680 * _scale);
@@ -164,9 +167,12 @@ namespace Igtap.Tas.UI
                     case 0x2E0:
                         _scale = (wp.ToInt64() & 0xffff) / 96f;
                         var rect = Marshal.PtrToStructure<N.Rect>(lp);
-                        N.MoveWindow(hwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, true);
-                        Fonts(); Layout(); return IntPtr.Zero;
+                        Fonts();
+                        N.SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top,
+                            N.NoZOrder | N.NoActivate | N.NoCopyBits);
+                        Layout(); return IntPtr.Zero;
                     case 0x113: _tooltips?.Refresh(); Refresh(); _editor?.Refresh(); _pathFinder?.Refresh(); return IntPtr.Zero; // WM_TIMER
+                    case 0x14: return new IntPtr(1); // WM_ERASEBKGND; PaintPanels clears the background.
                     case 0xF: PaintPanels(hwnd); return IntPtr.Zero;
                     case 0x2B:
                         var item = Marshal.PtrToStructure<N.DrawItem>(lp);
@@ -294,12 +300,19 @@ namespace Igtap.Tas.UI
         private void Fonts()
         {
             _theme.Scale(_scale); _tooltips?.Scale(_scale); _normalFont = _theme.Normal; _monoFont = _theme.Mono;
-            foreach (var control in _controls) N.SendMessage(control.Value, 0x30, control.Key == 3 || control.Key == 4 || control.Key == 21 ? _monoFont : _normalFont, new IntPtr(1));
+            foreach (var control in _controls) N.SendMessage(control.Value, 0x30, control.Key == 3 || control.Key == 4 || control.Key == 21 ? _monoFont : _normalFont, IntPtr.Zero);
         }
         private void Layout()
         {
-            if (Handle == IntPtr.Zero || _controls.Count == 0) return;
-            N.GetClientRect(Handle, out var r); int width = (int)(r.Right / _scale), height = (int)(r.Bottom / _scale);
+            var hwnd = Handle;
+            if (hwnd == IntPtr.Zero || _controls.Count == 0) return;
+            N.GetClientRect(hwnd, out var r);
+            if (r.Right <= 0 || r.Bottom <= 0) return;
+            int width = (int)(r.Right / _scale), height = (int)(r.Bottom / _scale);
+            var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height, uint Visibility)>(_controls.Count);
+            void Move(int id, int x, int y, int w, int h, uint visibility = 0) => moves.Add((_controls[id],
+                (int)(x * _scale), (int)(y * _scale), Math.Max(1, (int)(w * _scale)), Math.Max(1, (int)(h * _scale)), visibility));
+
             int middle = (width - 96) * 44 / 100, mx = 32, rx = mx + middle + 48;
             bool compact = height < 740;
             Move(1, 16, 16, width - 32, 124); Move(2, 16, height - 68, width - 32, 52);
@@ -311,19 +324,23 @@ namespace Igtap.Tas.UI
             Move(23, rx, (compact ? 282 : 310) + tableHeight, width - rx - 32, Math.Max(22, height - tableHeight - 398));
             foreach (var c in _layout.Where(c => c.Page >= 0))
             {
-                Move(c.Id, mx + c.X * middle / 320, 218 + c.Y, c.Width * middle / 320, c.Height);
-                N.ShowWindow(_controls[c.Id], c.Page == _tab && !(compact && (c.Id == 114 || c.Id == 606)) ? 5 : 0);
+                bool visible = c.Page == _tab && !(compact && (c.Id == 114 || c.Id == 606));
+                uint visibility = visible ? 0x0040u : 0x0080u; // SWP_SHOWWINDOW / SWP_HIDEWINDOW
+                if (c.Id == 501)
+                    Move(c.Id, mx, 498, middle, Math.Max(32, height - 592), visibility);
+                else
+                    Move(c.Id, mx + c.X * middle / 320, 218 + c.Y, c.Width * middle / 320, c.Height, visibility);
             }
-            Move(501, mx, 498, middle, Math.Max(32, height - 592));
+            N.PositionChildren(moves);
             if (_shown != null) Details(_shown);
-            N.InvalidateRect(Handle, IntPtr.Zero, true);
+            N.RepaintLayout(hwnd);
         }
         private void PaintPanels(IntPtr hwnd)
         {
             var dc = N.BeginPaint(hwnd, out var paint);
             try
             {
-                N.GetClientRect(hwnd, out var r); N.FillRect(dc, ref r, _background);
+                N.GetClientRect(hwnd, out var r); N.FillRect(dc, ref r, _theme.Brush(Back));
                 int width = (int)(r.Right / _scale), height = (int)(r.Bottom / _scale);
                 int middle = (width - 96) * 44 / 100;
                 _theme.Box(dc, PanelRect(16, 154, middle + 32, height - 238), NativeTheme.Panel, 14);
@@ -332,7 +349,6 @@ namespace Igtap.Tas.UI
             finally { N.EndPaint(hwnd, ref paint); }
         }
         private N.Rect PanelRect(int x, int y, int w, int h) => new N.Rect { Left = (int)(x * _scale), Top = (int)(y * _scale), Right = (int)((x + w) * _scale), Bottom = (int)((y + h) * _scale) };
-        private void Move(int id, int x, int y, int w, int h) { if (_controls.TryGetValue(id, out var c)) N.MoveWindow(c, (int)(x * _scale), (int)(y * _scale), Math.Max(1, (int)(w * _scale)), Math.Max(1, (int)(h * _scale)), true); }
         private string Text(int id) { var s = new StringBuilder(512); N.GetWindowText(_controls[id], s, s.Capacity); return s.ToString(); }
         private void Text(int id, string text)
         {

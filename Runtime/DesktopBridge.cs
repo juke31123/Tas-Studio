@@ -98,9 +98,11 @@ namespace Igtap.Tas.Runtime
                 case "searchOpen": _session.PathFinder.Open(); break;
                 case "searchMap": _session.PathFinder.CaptureMap(); break;
                 case "searchCheckpoints": _session.PathFinder.SetCheckpoints(c.SearchOptions?.Checkpoints??throw new ArgumentException("Missing checkpoints.")); break;
+                case "searchForbiddenZones": _session.PathFinder.SetForbiddenZones(c.SearchOptions?.ForbiddenZones); break;
                 case "searchCheckpointPlayer": var point=_session.Adapter.SearchWorldPosition();_session.PathFinder.AppendCheckpoint(point.X,point.Y,c.Value);break;
                 case "searchStart": _session.PathFinder.Start(c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
                 case "searchImprove": _session.PathFinder.Improve(c.Name, c.Start, c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
+                case "searchReplayRoute": _session.PathFinder.ReplayRoute(c.Name, c.Start); break;
                 case "searchCancel": _session.PathFinder.DiscardPreview(); break;
                 case "searchVerify": _session.PathFinder.Verify(); break;
                 case "searchAccept":
@@ -225,7 +227,7 @@ namespace Igtap.Tas.Runtime
                     TrajectoryStatus = _session.Trajectory?.Status ?? "Trajectory preview unavailable.",
                     Search = new SearchView { Options = _session.PathFinder.Options.Copy(), Result = _session.PathFinder.Result.Copy(),
                         Geometry=_session.PathFinder.MapGeometry,MapRevision=_session.PathFinder.MapRevision,Player=_session.PathFinder.MapPlayer,
-                        CapturedMapKey=_session.PathFinder.MapKey,
+                        CapturedMapKey=_session.PathFinder.MapKey, ReconstructingMap=_session.PathFinder.ReconstructingMap,
                         ResultMapKey=_session.PathFinder.ResultMapKey, ImprovingRoute=_session.PathFinder.ImprovingRoute,
                         GpuSupported = _session.PathFinder.GpuSupported, GpuCompatibility = _session.PathFinder.GpuCompatibility,
                         GameCodeAvailable = _session.PathFinder.GameCodeAvailable,
@@ -235,7 +237,8 @@ namespace Igtap.Tas.Runtime
                         StartingUnlocks = _session.PathFinder.Job?.StartingUnlocks,
                         CapturedStartFrame = _session.PathFinder.Job?.Options.StartFrame ?? -1,
                         Busy = _session.PathFinder.Busy,
-                        CanStart = _session.PathFinder.CanStart, CanAccept = _session.PathFinder.CanAccept, Preview = _session.SearchPreview },
+                        CanStart = _session.PathFinder.CanStart, CanAccept = _session.PathFinder.CanAccept, Preview = _session.SearchPreview,
+                        CanReplayRoute = _session.PathFinder.CanReplayRoute, RouteReplayStatus = _session.PathFinder.RouteReplayStatus },
                     InputSource = stats.InputSource
                 };
                 var current = stats.Current; var next = stats.Prediction?.Next;

@@ -22,6 +22,7 @@ namespace Igtap.Tas.Core.Search
             Func<SearchJob, ISearchSimulation> factory, SearchAlgorithm algorithm)
         {
             job.Validate();
+            job.WallclipTime = null;
             var route = new CheckpointRoute(job.Options);
             factory ??= j => new StaticPlatformSimulation(j);
             bool Cancel() => cancel?.Invoke() == true;
@@ -41,6 +42,11 @@ namespace Igtap.Tas.Core.Search
                 var simulation = factory(job);
                 baseline = Replay(simulation, route, Start(simulation, route), job.SeedInputs,
                     job.Options.Abilities, cancel, job.SeedInputs.Length, null, false, stopAtFinish: true);
+            }
+            if (job.Options.UseWallclipTime)
+            {
+                var timer = Stopwatch.StartNew();
+                job.WallclipTime = new WallclipTimeBudget(() => timer.Elapsed.TotalSeconds, job.Options.Seconds, route.Count);
             }
             var result = algorithm(job, cancel, progress, factory);
             bool completeBaseline = baseline != null && route.Finished(baseline.State) && baseline.Inputs.Length > 0;
@@ -87,18 +93,26 @@ namespace Igtap.Tas.Core.Search
                 var next = frontier.Where(a => a.State.Checkpoint > target).ToList();
                 var pending = frontier.Where(a => a.State.Checkpoint == target && a.Inputs.Length < job.Options.FrameLimit).ToArray();
                 var stageRuns = new List<(Arrival Start, SearchResult Best, SearchRoutes.Route[] Runs)>();
+                int stageExtra = 0;
+                bool reachedTarget = next.Count > 0;
+                result.StageWallclipExtraSeconds = 0;
                 GeometryGuide guide = null;
                 var objectiveRoute = new CheckpointRoute(new SearchOptions { Checkpoints = new[] { route[target] } });
 
                 for (int branch = 0; branch < pending.Length && !cancel(); branch++)
                 {
                     var parent = pending[branch];
-                    double deadline = timer.Elapsed.TotalSeconds + Math.Max(0, job.Options.Seconds - timer.Elapsed.TotalSeconds) / (pending.Length - branch);
-                    bool Stop() => cancel() || timer.Elapsed.TotalSeconds >= deadline;
+                    double elapsed = timer.Elapsed.TotalSeconds;
+                    double deadline = elapsed + Math.Max(0, job.Options.Seconds + stageExtra - elapsed) / (pending.Length - branch);
+                    var overtime = job.Options.UseWallclipTime && stageExtra == 0 && !reachedTarget && deadline > elapsed
+                        ? new WallclipTimeBudget(() => timer.Elapsed.TotalSeconds, deadline, 1)
+                        : null;
+                    bool Stop() => cancel() || (overtime?.Expired() ?? timer.Elapsed.TotalSeconds >= deadline);
                     if (Stop()) break;
                     var stage = ConfigureStage(job, route, target, parent, Math.Max(1, (int)Math.Ceiling(deadline - timer.Elapsed.TotalSeconds)),
                         unchecked(job.Options.Seed + attempt++ * 7919), Stop);
                     if (stage == null) continue;
+                    stage.WallclipTime = overtime;
                     stage.Guide = guide ??= GeometryGuide.Create(stage, objectiveRoute);
                     SearchResult latest = null, trial = null;
                     void Observe(SearchResult update)
@@ -107,6 +121,8 @@ namespace Igtap.Tas.Core.Search
                         var report = result.Copy();
                         Add(report, update);
                         report.Seconds = clock.Elapsed.TotalSeconds; report.StageSeconds = timer.Elapsed.TotalSeconds;
+                        report.WallclipExtraSeconds += overtime?.AddedSeconds ?? 0;
+                        report.StageWallclipExtraSeconds = stageExtra + (overtime?.AddedSeconds ?? 0);
                         report.CheckpointsReached = incumbent.State.Checkpoint; report.ActiveCheckpoint = target + 1;
                         report.CommittedFrames = incumbent.Inputs.Length; report.StageBestFrames = update.BestFrames;
                         report.Depth = parent.Inputs.Length + update.Depth; report.NearestDistance = update.NearestDistance;
@@ -119,7 +135,13 @@ namespace Igtap.Tas.Core.Search
                     catch (AggregateException error) when (Stop() && error.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
                     { trial = latest; }
                     if (trial != null) Add(result, trial);
-                    stageRuns.Add((parent, trial, stage.Routes.Snapshot()));
+                    int extra = overtime?.AddedSeconds ?? 0;
+                    stageExtra += extra;
+                    result.WallclipExtraSeconds += extra;
+                    result.StageWallclipExtraSeconds = stageExtra;
+                    var runs = stage.Routes.Snapshot();
+                    reachedTarget |= trial?.Inputs.Length > 0 || runs.Any(run => run.Checkpoints > 0);
+                    stageRuns.Add((parent, trial, runs));
                 }
 
                 if (cancel()) break;
@@ -272,7 +294,10 @@ namespace Igtap.Tas.Core.Search
             foreach (var input in rows)
             {
                 if (cancel()) break;
-                if (!simulation.Step(input, allowed, out var reason)) { blocked = reason ?? blocked; break; }
+                var previous = route.HasForbiddenZones ? state.Copy() : state;
+                if (!simulation.Step(input, allowed, out var reason)) { state = previous; blocked = reason ?? blocked; break; }
+                reason = route.BlockedBy(path[path.Count - 1], simulation.State.Player.Position);
+                if (reason != null) { state = previous; blocked = reason; break; }
                 used++; state = simulation.State;
                 path.Add(state.Player.Position); progress = route.Advance(progress, state.Player.Position);
                 if (stopAtNext && progress > start.State.Checkpoint || stopAtFinish && progress == route.Count) break;

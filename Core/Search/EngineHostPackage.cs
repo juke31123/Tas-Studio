@@ -41,20 +41,26 @@ namespace Igtap.Tas.Core.Search
         }
         public static bool Exists(string dataDirectory) => Directory.Exists(BundledPath(dataDirectory));
 
-        public PackageManifest Validate(CancellationToken cancellation)
+        public PackageManifest Validate(CancellationToken cancellation) => Validate(cancellation, out _);
+
+        private PackageManifest Validate(CancellationToken cancellation, out string deployedHash)
         {
+            cancellation.ThrowIfCancellationRequested();
             var manifest = SearchFiles.Read<PackageManifest>(Path.Combine(_directory, "package.json"));
             if (manifest == null || manifest.Version != 1 || manifest.FrameAdapter != 1 ||
                 !IsHash(manifest.GameSha256) || manifest.ReferenceCommit != "134d96c6011dd729e75f86f95d6fc16382538aff" ||
+                (!string.IsNullOrEmpty(manifest.RechargeOriginalSha256) && !IsHash(manifest.RechargeOriginalSha256)) ||
                 manifest.Files == null || manifest.Files.Length < 1 || manifest.Files.Length > 2000)
                 throw new InvalidDataException("Unsupported Path finder package. Install the complete current Tas Studio ZIP.");
             string game = Path.Combine(_managedDirectory, "Assembly-CSharp.dll");
-            if (!File.Exists(game) || !SameHash(HashFile(game), manifest.GameSha256))
-                throw new InvalidDataException("This Path finder package was built for a different game version. Install a matching Tas Studio update.");
-            if (!string.IsNullOrEmpty(manifest.RechargeOriginalSha256) &&
-                (!IsHash(manifest.RechargeOriginalSha256) || !File.Exists(game + ".recharge-original") ||
-                 !SameHash(HashFile(game + ".recharge-original"), manifest.RechargeOriginalSha256)))
-                throw new InvalidDataException("The original game assembly differs from this Path finder build. Repair Recharge or install the matching Tas Studio update.");
+            if (!File.Exists(game)) throw new InvalidDataException("The installed game assembly is missing.");
+            deployedHash = HashFile(game);
+            string original = game + ".recharge-original";
+            // Recharge can deploy its hook just for the modded launch. The
+            // preparer checks the deployed assembly before selecting its backup.
+            if (!SameHash(deployedHash, ExpectedSource(manifest)) &&
+                (!File.Exists(original) || !SameHash(HashFile(original), ExpectedSource(manifest))))
+                throw new InvalidDataException("The original game assembly differs from this Path finder build. Install a matching Tas Studio update or repair Recharge.");
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in manifest.Files)
             {
@@ -78,7 +84,7 @@ namespace Igtap.Tas.Core.Search
         }
         public string Prepare(CancellationToken cancellation)
         {
-            var manifest = Validate(cancellation);
+            var manifest = Validate(cancellation, out string deployedHash);
             string packageHash = SearchFiles.Hash(manifest), host = Path.GetDirectoryName(HostPath);
             string marker = Path.Combine(host, "prepared-game.json"), assembly = Path.Combine(host, "Assembly-CSharp.dll");
             try
@@ -86,7 +92,7 @@ namespace Igtap.Tas.Core.Search
                 if (File.Exists(marker) && File.Exists(assembly) && File.Exists(Path.Combine(host, "engine-host.manifest.json")))
                 {
                     var ready = SearchFiles.Read<PreparedGame>(marker);
-                    if (ready != null && ready.PackageHash == packageHash && SameHash(ready.GameSha256, manifest.GameSha256) &&
+                    if (ready != null && ready.PackageHash == packageHash && SameHash(ready.GameSha256, deployedHash) &&
                         SameHash(ready.AssemblySha256, HashFile(assembly)) && SameHash(ready.ManifestSha256, HashFile(Path.Combine(host, "engine-host.manifest.json")))) return HostPath;
                 }
             }
@@ -101,6 +107,11 @@ namespace Igtap.Tas.Core.Search
                 Path.Combine(host, "IGTAP.UnityShim.dll"), Path.Combine(_directory, "static-allow.txt") }, cancellation);
             string generated = Path.Combine(staging, "Assembly-CSharp.dll");
             if (!File.Exists(generated)) throw new InvalidDataException("Path finder setup did not generate the local game assembly.");
+            string sourceWitness = Path.Combine(staging, "game-source.sha256");
+            if (!File.Exists(sourceWitness) || !SameHash(File.ReadAllText(sourceWitness).Trim(), ExpectedSource(manifest)))
+                throw new InvalidDataException("Path finder setup selected a different game build. Install a matching Tas Studio update.");
+            if (!SameHash(HashFile(Path.Combine(_managedDirectory, "Assembly-CSharp.dll")), deployedHash))
+                throw new InvalidDataException("Recharge switched the game DLL during Path finder setup. Start the search again.");
             cancellation.ThrowIfCancellationRequested();
             string temporary = Path.Combine(host, "Assembly-CSharp.dll.setup-" + Guid.NewGuid().ToString("N"));
             try
@@ -110,8 +121,8 @@ namespace Igtap.Tas.Core.Search
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
             SearchFiles.Write(Path.Combine(host, "engine-host.manifest.json"), new {
-                manifest.ReferenceCommit, manifest.GameSha256, manifest.FrameAdapter, Redistributable = false });
-            SearchFiles.Write(marker, new PreparedGame { PackageHash = packageHash, GameSha256 = manifest.GameSha256, AssemblySha256 = HashFile(assembly),
+                manifest.ReferenceCommit, GameSha256 = deployedHash, manifest.FrameAdapter, Redistributable = false });
+            SearchFiles.Write(marker, new PreparedGame { PackageHash = packageHash, GameSha256 = deployedHash, AssemblySha256 = HashFile(assembly),
                 ManifestSha256 = HashFile(Path.Combine(host, "engine-host.manifest.json")) });
             // Keep failed setup output for diagnosis. A successful staging
             // directory only holds generated files, so remove its files by name.
@@ -152,6 +163,8 @@ namespace Igtap.Tas.Core.Search
         }
         public static string HashFile(string path)
         { using (var sha = SHA256.Create()) using (var stream = File.OpenRead(path)) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""); }
+        private static string ExpectedSource(PackageManifest manifest) =>
+            string.IsNullOrEmpty(manifest.RechargeOriginalSha256) ? manifest.GameSha256 : manifest.RechargeOriginalSha256;
         private static bool SameHash(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         private static bool IsHash(string value) => value != null && value.Length == 64 && Array.TrueForAll(value.ToCharArray(), c => Uri.IsHexDigit(c));
     }

@@ -43,6 +43,18 @@ namespace Igtap.Tas.Core.Search
                         _solid[y * _width + x] = Covers(body, _left + (x + .5) * _cell, _bottom + (y + .5) * _cell);
                     }
             }
+            foreach (var zone in job.Options.ForbiddenZones)
+            {
+                if (zone.MaxX < _left || zone.MaxY < _bottom ||
+                    zone.MinX > _left + _width * _cell || zone.MinY > _bottom + _height * _cell) continue;
+                int x0 = Math.Max(0, X(Math.Max(zone.MinX, _left)));
+                int x1 = Math.Min(_width - 1, X(Math.Min(zone.MaxX, _left + _width * _cell)));
+                int y0 = Math.Max(0, Y(Math.Max(zone.MinY, _bottom)));
+                int y1 = Math.Min(_height - 1, Y(Math.Min(zone.MaxY, _bottom + _height * _cell)));
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                        _solid[y * _width + x] = true;
+            }
             _fields = new Lazy<int[]>[route.Count];
             for (int i = 0; i < _fields.Length; i++)
             {
@@ -52,7 +64,7 @@ namespace Igtap.Tas.Core.Search
         }
 
         public static GeometryGuide Create(SearchJob job, CheckpointRoute route) =>
-            job.Geometry.Length == 0 ? null : new GeometryGuide(job, route);
+            job.Geometry.Length == 0 && job.Options.ForbiddenZones.Length == 0 ? null : new GeometryGuide(job, route);
 
         private int X(double x) => (int)Math.Floor((x - _left) / _cell);
         private int Y(double y) => (int)Math.Floor((y - _bottom) / _cell);

@@ -19,18 +19,31 @@ namespace Igtap.Tas.Runtime
         private string _workerError="";
         private CheckpointRoute _verificationRoute;
         private int _verifiedCheckpoint;
+        private MotionVector? _verificationPosition;
         public SearchBody[] MapGeometry {get;private set;}=Array.Empty<SearchBody>();
         public int MapRevision {get;private set;}
         public MotionVector MapPlayer {get;private set;}
         public string MapKey {get;private set;}="";
         public string ResultMapKey { get; private set; } = "";
+        public bool ReconstructingMap => _preparing || _verifying || _replayingRoute || _session.SearchPreview;
         public void CaptureMap()
         {
             if(!CanStart)throw new InvalidOperationException("Pause the TAS and finish pending edits before capturing the map.");
             _session.Adapter.ValidateLoadedMap(_session.RunStartSetup,true);
-            if((_session.Adapter as object) is ISearchMapCapture map)MapGeometry=map.CaptureSearchMap(_session);
-            else{var job=new SearchJob{Fps=_session.Movie.FrameRate,Options=Options.Copy()};_session.Adapter.CaptureSearch(_session,job);MapGeometry=job.Geometry;}
-            MapPlayer=_session.Adapter.SearchWorldPosition();MapKey=_session.Adapter.LoadedMapKey;MapRevision++;
+            if ((_session.Adapter as object) is ISearchMapCapture map) PublishMap(map.CaptureSearchMap(_session));
+            else
+            {
+                var job = new SearchJob { Fps = _session.Movie.FrameRate, Options = Options.Copy() };
+                _session.Adapter.CaptureSearch(_session, job);
+                PublishMap(job.Geometry);
+            }
+        }
+        private void PublishMap(SearchBody[] geometry)
+        {
+            MapGeometry = geometry;
+            MapPlayer = _session.Adapter.SearchWorldPosition();
+            MapKey = _session.Adapter.LoadedMapKey;
+            MapRevision++;
         }
         public void SetCheckpoints(SearchCheckpoint[] points)
         {
@@ -42,8 +55,19 @@ namespace Igtap.Tas.Runtime
         }
         public void AppendCheckpoint(float x,float y,float radius)
         {var points=Options.Checkpoints.ToList();points.Add(new SearchCheckpoint{X=x,Y=y,Radius=radius});SetCheckpoints(points.ToArray());}
-        private Movie _source, _verification;
-        private bool _preparing, _verifying, _verified;
+        public void SetForbiddenZones(ForbiddenZone[] zones)
+        {
+            if (Busy || _session.SearchPreview) throw new InvalidOperationException("Finish the active search or preview before changing forbidden zones.");
+            var next = Options.Copy();
+            next.ForbiddenZones = (ForbiddenZone[])zones?.Clone();
+            next.ValidateForbiddenZones();
+            Options = next;
+            _verified = false;
+            Result = new SearchResult { Status = "Forbidden zones changed", Message = "Run a new search to use these zones.",
+                CheckpointCount = new CheckpointRoute(next).Count };
+        }
+        private Movie _source, _previewMovie;
+        private bool _preparing, _verifying, _verified, _replayingRoute;
         private double _nextPoll;
         private bool _trackingResources;
         private AbilityResources _resources;
@@ -61,10 +85,14 @@ namespace Igtap.Tas.Runtime
         public SearchResult Result { get; private set; } = new SearchResult();
         public SearchJob Job { get; private set; }
         public bool GameCodeAvailable => _portableHost != null || !string.IsNullOrEmpty(EngineWorkerPath);
-        public bool Busy => _setup != null || _preparing || _verifying || _worker != null;
+        public bool Busy => _setup != null || _preparing || _verifying || _replayingRoute || _worker != null;
         public bool Verifying => _verifying;
         public bool CanAccept => _verified && Result.Inputs.Length > 0 && !Busy && _session.Active && _session.Frozen && !_session.HasPendingEdits;
         public bool CanStart => !Busy && _session.Active && _session.Frozen && _session.CanEditTimeline && !_session.HasPendingEdits;
+        public bool CanReplayRoute => !Busy && _session.Active && _session.Frozen && !_session.WaitingForLoad &&
+            !_session.HasPendingEdits && (_session.SearchPreview || _session.CanEditTimeline) &&
+            _source != null && Job != null && Result.Finished && Result.JobId == Job.Id;
+        public string RouteReplayStatus { get; private set; } = "";
         public bool ImprovingRoute => Job?.ImproveRoute == true && Result.JobId == Job.Id;
         public bool GpuSupported => _gpu.Supported;
         internal bool GpuCheckPending => _gpu.Pending;
@@ -148,8 +176,7 @@ namespace Igtap.Tas.Runtime
                 index < 0 || index >= Result.Routes.Length || ResultMapKey != _session.Adapter.LoadedMapKey)
                 throw new InvalidOperationException("Select a route from the finished search while the original TAS is paused.");
             CheckSource();
-            var route = Result.Routes[index];
-            var inputs = route.Winner ? Result.Inputs : route.Inputs;
+            var inputs = Result.RouteInputs(index);
             if (inputs == null || inputs.Length == 0) throw new InvalidOperationException("This route has no usable inputs.");
 
             if (settings.Mode != "beam" && settings.Mode != "wave")
@@ -160,6 +187,7 @@ namespace Igtap.Tas.Runtime
             options.Workers = settings.Workers;
             options.GpuAssist = settings.GpuAssist;
             options.ExperimentalWorkStealing = settings.ExperimentalWorkStealing;
+            options.ExtraWallclipTime = settings.ExtraWallclipTime;
             if (SearchFiles.Hash(options) != SearchFiles.Hash(settings))
                 throw new InvalidOperationException("Restore the original start, route, limits, and movement options to improve this result.");
             if (options.GpuAssist && !GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
@@ -238,11 +266,13 @@ namespace Igtap.Tas.Runtime
                 _engineCapture.EndEngineCapture(); _engineCapture=null; _enginePrefix=null;
             }
             else _session.Adapter.CaptureSearch(_session, Job);
+            PublishMap(Job.Geometry);
             _worker = StartWorker(Job, _directory);
             Result.Simulator=Job.Simulator; Result.Status = "Searching"; Result.Message = "External exploratory simulation running. The game remains paused."; _nextPoll = 0;
         }
         private Process StartWorker(SearchJob job, string directory)
         {
+            if (job.Options.ForbiddenZones.Length != 0) job.Version = 2;
             job.Validate();
             string path = Path.Combine(directory, "job.json"); SearchFiles.Write(path, job);
             bool engine = job.Simulator == EngineSearchSpec.Backend;
@@ -253,6 +283,7 @@ namespace Igtap.Tas.Runtime
         }
         public void ObserveFrame()
         {
+            ObserveForbiddenZones();
             if(_verifying && _session.Cursor>=Options.StartFrame && _verificationRoute!=null)
                 _verifiedCheckpoint=_verificationRoute.Advance(_verifiedCheckpoint,_session.Adapter.SearchWorldPosition());
             if(!_preparing || !_useEngine || _enginePrefix==null) return;
@@ -310,6 +341,19 @@ namespace Igtap.Tas.Runtime
                         _worker.Dispose(); _worker = null;
                     }
                 }
+                if (_replayingRoute)
+                {
+                    if (_session.Mode == SessionMode.Desync || !_session.Active || _session.Mode == SessionMode.Stopping)
+                    {
+                        _replayingRoute = false;
+                        RouteReplayStatus = "Replay stopped. " + _session.Status;
+                    }
+                    else if (_session.Mode == SessionMode.Complete && _session.Frozen)
+                    {
+                        _replayingRoute = false;
+                        RouteReplayStatus = "Replay complete. Replay another route or discard the preview to return to the original TAS.";
+                    }
+                }
                 if (_verifying)
                 {
                     if (_session.Mode == SessionMode.Desync || !_session.Active || _session.Mode == SessionMode.Stopping)
@@ -344,20 +388,53 @@ namespace Igtap.Tas.Runtime
             if (Busy || _session.SearchPreview || Result.Inputs.Length == 0 || Job == null) throw new InvalidOperationException("Wait for a candidate and finish the previous preview before verifying it.");
             CheckSource();
             if (SearchFiles.Hash(Options) != SearchFiles.Hash(Job.Options)) throw new InvalidOperationException("Search options changed. Run a new search.");
-            if (Result.Inputs.Length > Options.FrameLimit) throw new InvalidOperationException("Candidate exceeds the configured horizon.");
-            Buttons allowed = ((Options.Abilities & SearchAbilities.Jump) != 0 ? Buttons.Jump : 0) | ((Options.Abilities & SearchAbilities.Dash) != 0 ? Buttons.Dash : 0);
-            if (Result.Inputs.Any(input => !Movie.Finite(input.X) || !Movie.Finite(input.Y) || Math.Abs(input.X) > 1 || Math.Abs(input.Y) > 1 ||
-                ((input.Held | input.Press | input.Release) & ~allowed) != 0)) throw new InvalidOperationException("Candidate contains disabled or invalid input actions.");
-            _trackingResources = false; _policyFailure = null;
+            ValidateInputs(Result.Inputs);
+            _trackingResources = false; _policyFailure = null; _verificationPosition = null;
             _verificationRoute=new CheckpointRoute(Job.Options);_verifiedCheckpoint=0;
-            _verification = Candidate(); _session.VerifySearchCandidate(_verification); _verifying = true; _verified = false;
+            var candidate = Candidate(Result.Inputs);
+            _session.PlaySearchCandidate(candidate, verify: true);
+            _previewMovie = candidate; _verifying = true; _verified = false; RouteReplayStatus = "";
             Result.Verification = "Verifying in game"; Result.Message = "Native replay of the original prefix and candidate; gameplay inputs are locked.";
+        }
+        public void ReplayRoute(string jobId, int index)
+        {
+            if (!CanReplayRoute || Job.Id != jobId)
+                throw new InvalidOperationException("Select a route from the finished search while the TAS is paused.");
+            var inputs = Result.RouteInputs(index);
+            if (inputs == null || inputs.Length == 0) throw new InvalidOperationException("The selected route has no recorded inputs.");
+            CheckSource();
+            ValidateInputs(inputs);
+            var candidate = Candidate(inputs);
+            _session.PlaySearchCandidate(candidate, verify: false);
+            _previewMovie = candidate; _replayingRoute = true; _verified = false;
+            Result.Verification = "Unverified";
+            RouteReplayStatus = "Replaying selected route";
+        }
+
+        private void ValidateInputs(FrameInput[] inputs)
+        {
+            var options = Job.Options;
+            if (inputs.Length > options.FrameLimit) throw new InvalidOperationException("Candidate exceeds the configured horizon.");
+            Buttons allowed = ((options.Abilities & SearchAbilities.Jump) != 0 ? Buttons.Jump : 0) |
+                ((options.Abilities & SearchAbilities.Dash) != 0 ? Buttons.Dash : 0);
+            if (inputs.Any(input => !Movie.Finite(input.X) || !Movie.Finite(input.Y) || Math.Abs(input.X) > 1 || Math.Abs(input.Y) > 1 ||
+                ((input.Held | input.Press | input.Release) & ~allowed) != 0))
+                throw new InvalidOperationException("Candidate contains disabled or invalid input actions.");
         }
         private bool CheckingCandidate => _verifying && (_session.Mode == SessionMode.Playback || _session.Mode == SessionMode.Complete) &&
             _session.Cursor >= Options.StartFrame;
 
+        internal void ObserveForbiddenZones()
+        {
+            if (!CheckingCandidate || _verificationRoute?.HasForbiddenZones != true) return;
+            var position = _session.Adapter.SearchWorldPosition();
+            _policyFailure ??= _verificationRoute.BlockedBy(_verificationPosition ?? position, position);
+            _verificationPosition = position;
+        }
+
         public void ObserveResources()
         {
+            ObserveForbiddenZones();
             if (CheckingCandidate) ObserveResources(_session.Adapter.SearchResources(Options.DisabledUpgrades));
         }
 
@@ -373,16 +450,17 @@ namespace Igtap.Tas.Runtime
         {
             if (CheckingCandidate && (Options.DisabledUpgrades & upgrade) != 0) _policyFailure ??= message;
         }
-        private Movie Candidate()
+        private Movie Candidate(FrameInput[] inputs)
         {
             var candidate = _source.CopyForEdit();
-            candidate.Frames.RemoveRange(Options.StartFrame, candidate.Frames.Count - Options.StartFrame);
-            foreach (var input in Result.Inputs) candidate.Frames.Add(new MovieFrame { Input = input });
+            int start = Job.Options.StartFrame;
+            candidate.Frames.RemoveRange(start, candidate.Frames.Count - start);
+            foreach (var input in inputs) candidate.Frames.Add(new MovieFrame { Input = input });
             candidate.Rerecords++; candidate.Validate(); return candidate;
         }
         private void CheckSource()
         {
-            if (_session.HasPendingEdits || _source == null || _session.Movie != _verification && SearchFiles.Hash(_session.Movie) != _sourceHash)
+            if (_session.HasPendingEdits || _source == null || _session.Movie != _previewMovie && SearchFiles.Hash(_session.Movie) != _sourceHash)
                 throw new InvalidOperationException("This TAS changed since the search began. Start a new search.");
             if (EnvironmentFingerprint.Game() != Job.GameHash) throw new InvalidOperationException("The game build changed since export.");
         }
@@ -390,7 +468,7 @@ namespace Igtap.Tas.Runtime
         {
             if (!CanAccept) throw new InvalidOperationException("Verify this candidate in game before accepting it.");
             CheckSource();
-            var candidate = Candidate();
+            var candidate = Candidate(Result.Inputs);
             // Restore the original movie as the editor's live baseline before
             // creating the normal undoable draft patch. Keep the native world paused.
             _session.RestoreSearchOriginal(_source);
@@ -403,9 +481,10 @@ namespace Igtap.Tas.Runtime
             _setupCancelled = true; _setupCancellation?.Cancel();
             _engineCapture?.EndEngineCapture(); _engineCapture=null; _enginePrefix=null;
             if (_directory != null && _worker != null) File.WriteAllText(Path.Combine(_directory, "cancel"), "cancel");
-            if (_preparing || _verifying) _session.PauseSearchOperation();
-            _preparing = _verifying = false; _verified = false;
-            Result.Status = "Cancelled";
+            if (_preparing || _verifying || _replayingRoute) _session.PauseSearchOperation();
+            _preparing = _verifying = _replayingRoute = false; _verified = false;
+            if (RouteReplayStatus.Length == 0) Result.Status = "Cancelled";
+            RouteReplayStatus = "";
         }
         public void DiscardPreview()
         {

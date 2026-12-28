@@ -60,7 +60,8 @@ namespace Igtap.Tas.DesktopModel
     {
         public SearchOptions Options = new SearchOptions();
         public SearchResult Result = new SearchResult();
-        public bool Busy, CanStart, CanAccept, Preview, ImprovingRoute;
+        public bool Busy, CanStart, CanAccept, CanReplayRoute, Preview, ImprovingRoute, ReconstructingMap;
+        public string RouteReplayStatus = "";
         public bool GpuSupported, GameCodeAvailable;
         public string GpuCompatibility = "";
         public SearchUnlocks? CurrentUnlocks, StartingUnlocks;

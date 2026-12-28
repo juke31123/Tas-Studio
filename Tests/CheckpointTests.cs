@@ -45,6 +45,43 @@ internal static class CheckpointTests
         job.Options.Checkpoints=new[]{new SearchCheckpoint{X=float.NaN}};Reject(job.Validate,"Non-finite checkpoint rejected.");
         job.Options.Checkpoints=new SearchCheckpoint[]{null};Reject(job.Validate,"Missing checkpoint rejected.");
         job.Options.Checkpoints=Enumerable.Range(0,65).Select(_=>new SearchCheckpoint()).ToArray();Reject(job.Validate,"Checkpoint count is bounded.");
+
+        var restricted = SearchTests.FlatJob();
+        restricted.Options.ForbiddenZones = new[] { ForbiddenZone.Between(new MotionVector(5.2f, 1.1f), new MotionVector(4.8f, .9f)) };
+        var protectedRoute = new CheckpointRoute(restricted.Options);
+        Check(protectedRoute.BlockedBy(new MotionVector(4, 1), new MotionVector(6, 1)) == "Entered forbidden zone 1.",
+            "A fast frame crossing a thin zone is blocked with both endpoints outside.");
+        Check(protectedRoute.BlockedBy(new MotionVector(5, 1), new MotionVector(5, 1)) != null &&
+            protectedRoute.BlockedBy(new MotionVector(4, .9f), new MotionVector(6, .9f)) != null,
+            "The interior and boundary of a forbidden zone are blocked.");
+        Check(protectedRoute.BlockedBy(new MotionVector(4, 2), new MotionVector(6, 2)) == null &&
+            protectedRoute.BlockedBy(new MotionVector(4, 1), new MotionVector(6, 2)) == null,
+            "Parallel paths and near-corner misses remain allowed.");
+        var zoneCopy = restricted.Options.Copy();
+        zoneCopy.ForbiddenZones[0].MinX = -1;
+        Check(restricted.Options.ForbiddenZones[0].MinX == 4.8f, "Search option snapshots own their forbidden zones.");
+        var bad = restricted.CopyForSearch();
+        bad.Start.Player.Position = new MotionVector(5, 1);
+        Reject(bad.Validate, "A search cannot begin inside a forbidden zone.");
+        bad = restricted.CopyForSearch();
+        bad.Options.ForbiddenZones[0].MaxX = float.PositiveInfinity;
+        Reject(bad.Validate, "Unbounded forbidden zones are rejected.");
+        bad.Options.ForbiddenZones = new ForbiddenZone[SearchOptions.MaxForbiddenZones + 1];
+        Reject(bad.Validate, "Forbidden zone count is bounded.");
+
+        restricted.Options.ForbiddenZones = new[] { ForbiddenZone.Between(new MotionVector(4.8f, -100), new MotionVector(5.2f, 100)) };
+        restricted.Options.Mode = "chain";
+        restricted.Options.Chain = "R:10-10";
+        var blockedChain = new ChainSearch().Run(restricted, () => false, null);
+        Check(blockedChain.Inputs.Length == 0, "Exhaustive search rejects the crossing.");
+        restricted.Options.Mode = "beam";
+        restricted.Options.Seconds = 1;
+        restricted.SeedInputs = Enumerable.Repeat(new FrameInput { X = 1 }, 10).ToArray();
+        restricted.ImproveRoute = true;
+        var blockedBeam = CheckpointSearch.Run(restricted, () => false, null, null,
+            (search, cancel, progress, factory) => new SectionSearch().Run(search, cancel, progress, factory));
+        Check(blockedBeam.Inputs.Length == 0 && blockedBeam.ImprovementBaselineFrames == 0,
+            "Beam and Improve Run both reject a forbidden crossing in the seed.");
         Console.WriteLine("Checkpoint route checks passed: "+count);
     }
 }

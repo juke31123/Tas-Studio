@@ -18,6 +18,7 @@ namespace Igtap.Tas.UI
         private readonly IntPtr _owner;
         private readonly bool _visible;
         private readonly N.WindowProc _procedure;
+        private N.WindowSizeState _windowSize;
         private readonly NativeTheme _theme = new NativeTheme();
         private readonly Dictionary<int, IntPtr> _controls = new Dictionary<int, IntPtr>();
         private readonly Dictionary<int, string> _text = new Dictionary<int, string>();
@@ -31,8 +32,8 @@ namespace Igtap.Tas.UI
         private SearchRoutePreview[] _listedRoutes;
         private static readonly int[][] Pages = {
             new[] { 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 32, 33, 35, 50, 53 },
-            new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73 },
-            new[] { 30, 45, 74, 75 }
+            new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73, 77 },
+            new[] { 30, 45, 74, 75, 76 }
         };
         private static readonly (int Id, SearchUpgrades Upgrade, string Label)[] UpgradeControls = {
             (58, SearchUpgrades.OmniDash, "Omni dash"),
@@ -52,7 +53,7 @@ namespace Igtap.Tas.UI
             if (_className == null)
             {
                 _className = "TasStudio.PathFinder." + Guid.NewGuid().ToString("N");
-                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Instance = N.GetModuleHandle(null),
+                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Style = N.RedrawOnResize, Instance = N.GetModuleHandle(null),
                     Procedure = Marshal.GetFunctionPointerForDelegate(_procedure), Cursor = N.LoadCursor(IntPtr.Zero, new IntPtr(32512)),
                     Background = _theme.Brush(NativeTheme.Back), Name = _className };
                 if (N.RegisterClassEx(ref wc) == 0) { _className = null; throw new Win32Exception(Marshal.GetLastWin32Error()); }
@@ -79,6 +80,8 @@ namespace Igtap.Tas.UI
             foreach (var control in UpgradeControls) Add(control.Id, "BUTTON", control.Label, true);
             Add(62, "STATIC", "");
             Add(63, "BUTTON", "Try wallclips", true);
+            Add(77, "BUTTON", "Extra time for wallclips", true);
+            N.EnableWindow(_controls[77], false);
             Add(64, "STATIC", "Routes kept per point");
             Add(65, "EDIT", "1");
             N.SendMessage(_controls[63], 0xF1, IntPtr.Zero, IntPtr.Zero);
@@ -88,7 +91,9 @@ namespace Igtap.Tas.UI
             Add(30, "EDIT", ""); Add(31, "STATIC", ""); Add(66, "STATIC", "Ready to search");
             Add(32, "COMBOBOX", "");
             Add(74, "COMBOBOX", ""); Add(75, "BUTTON", "Improve Run");
+            Add(76, "BUTTON", "Replay selected route");
             N.EnableWindow(_controls[75], false);
+            N.EnableWindow(_controls[76], false);
             foreach(var mode in new[] {"Beam search", "Exhaustive input chain", "Wave search"}) N.SendText(_controls[32],0x143,IntPtr.Zero,mode);
             N.SendMessage(_controls[32],0x14E,IntPtr.Zero,IntPtr.Zero);
             Add(33, "EDIT", "R:1-30; R+J:1-6; R:1-40");
@@ -107,6 +112,7 @@ namespace Igtap.Tas.UI
                 (72, "Read search progress, candidate status, and detailed statistics. You can select and copy text."),
                 (74, "Pick a completed or partial route from this search. The winner is listed first."),
                 (75, "Continue optimizing the selected route. Choose Beam or Wave and set the total time budget in Search setup first."),
+                (76, "Watch the selected route in IGTAP, including a partial route. Cancel / discard preview returns to the original TAS."),
                 (3, "First frame to replace. Frames before this point are kept. Using a result replaces the inputs from this point onward as a draft."),
                 (4, "Copy the current Frame Editor cursor to Start frame."),
                 (35, "Place the finish and any ordered checkpoints on the map. The last point is the finish."),
@@ -124,7 +130,8 @@ namespace Igtap.Tas.UI
                 (59, "Allow a dash to swap the active block set when Block swap is unlocked."),
                 (60, "Allow routes that touch unlocked dash or air-jump refill orbs."),
                 (61, "Allow interaction with unlocked zipper platforms, which move when touched."),
-                (63, "Beam and Wave can line up near a wall, turn, and jump using ordinary inputs. Requires Jump and the game-code simulator."),
+                (63, "Beam and Wave try wallclips and quick turn-out-and-back sequences for a repeat clip. Requires Jump and the game-code simulator."),
+                (77, "Add up to five seconds when a wallclip or repeat clip could help reach an unmet checkpoint. With Time per checkpoint, each checkpoint can get one extension."),
                 (52, "Extra recorded frames the entire route may use above the target. Requires Allow extra frames."),
                 (54, "Evaluate a short continuation toward the next point to score arrivals. Those preview inputs stay out of the route."),
                 (55, "Maximum number of frames to preview after each checkpoint for lookahead scoring."),
@@ -155,7 +162,7 @@ namespace Igtap.Tas.UI
             _theme.Scale(_scale); _tooltips?.Scale(_scale);
             foreach (var control in _controls)
                 N.SendMessage(control.Value, 0x30, control.Key == 1 || control.Key == 16 || control.Key == 73 || control.Key == 20 || control.Key == 40
-                    ? _theme.Title : control.Key == 30 ? _theme.Mono : _theme.Normal, new IntPtr(1));
+                    ? _theme.Title : control.Key == 30 ? _theme.Mono : _theme.Normal, IntPtr.Zero);
         }
 
         private void SelectPage(int page)
@@ -185,9 +192,9 @@ namespace Igtap.Tas.UI
             // Showing or hiding the scrollbar also changes the client width.
             N.GetClientRect(_handle, out rect);
             int w = (int)(rect.Right / _scale), half = (w - 48) / 2;
-            var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height)>(_controls.Count);
+            var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height, uint Visibility)>(_controls.Count);
             void Move(int id, int x, int y, int width, int height) => moves.Add((_controls[id],
-                (int)(x * _scale), (int)((y - _scroll) * _scale), Math.Max(1, (int)(width * _scale)), Math.Max(1, (int)(height * _scale))));
+                (int)(x * _scale), (int)((y - _scroll) * _scale), Math.Max(1, (int)(width * _scale)), Math.Max(1, (int)(height * _scale)), 0));
 
             int right = w - half - 20;
             int tabWidth = (w - 56) / 3;
@@ -211,7 +218,8 @@ namespace Igtap.Tas.UI
                 Move(21 + i, x, 138, (w - 40) / 4, 26);
                 Move(UpgradeControls[i].Id, x, 167, (w - 40) / 4, 26);
             }
-            Move(63, 20, 201, half, 28); Move(62, right, 201, half, 56);
+            Move(63, 20, 198, half, 28); Move(77, 20, 228, half, 28);
+            Move(62, right, 201, half, 56);
             Move(73, 20, 266, half, 30); Move(40, right, 266, half, 30);
             Move(51, 20, 309, 188, 28); Move(52, half - 65, 306, 85, 30);
             Move(64, 20, 349, 188, 28); Move(65, half - 65, 346, 85, 30);
@@ -220,26 +228,15 @@ namespace Igtap.Tas.UI
             Move(13, right, 349, 180, 28); Move(14, w - 105, 346, 85, 30);
             Move(57, right, 386, half, 28); Move(34, right, 423, half, 28);
 
-            Move(74, 20, 71, w - 210, 200); Move(75, w - 180, 71, 160, 31);
+            Move(74, 20, 71, w - 368, 200);
+            Move(76, w - 336, 71, 156, 31); Move(75, w - 172, 71, 152, 31);
             Move(30, 20, 114, w - 40, h - 326); Move(45, 20, h - 201, w - 40, 32);
             Move(66, 20, h - 165, w - 40, 22); Move(31, 20, h - 141, w - 40, 53);
             Move(26, 20, h - 82, half, 33); Move(27, right, h - 82, half, 33);
             Move(28, 20, h - 42, half, 33); Move(29, right, h - 42, half, 33);
 
-            // Prevent Win32 from copying or repainting pixels while controls still
-            // overlap their neighbours' previous positions. Repaint the exposed
-            // background and all child controls after the entire layout is in place.
-            const uint flags = 0x0004 | 0x0008 | 0x0010 | 0x0100; // NOZORDER, NOREDRAW, NOACTIVATE, NOCOPYBITS
-            var batch = N.BeginDeferWindowPos(moves.Count);
-            foreach (var move in moves)
-            {
-                if (batch == IntPtr.Zero) break;
-                batch = N.DeferWindowPos(batch, move.Window, IntPtr.Zero, move.X, move.Y, move.Width, move.Height, flags);
-            }
-            if (batch == IntPtr.Zero || !N.EndDeferWindowPos(batch))
-                foreach (var move in moves)
-                    N.SetWindowPos(move.Window, IntPtr.Zero, move.X, move.Y, move.Width, move.Height, flags);
-            N.RedrawWindow(_handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0400); // INVALIDATE, ERASE, ALLCHILDREN, FRAME
+            N.PositionChildren(moves);
+            N.RepaintLayout(_handle);
         }
         private IntPtr Procedure(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp)
         {
@@ -252,7 +249,10 @@ namespace Igtap.Tas.UI
                     case 0x24:
                         var size = Marshal.PtrToStructure<N.MinMax>(lp); size.MinTrack.X = (int)(820 * _scale); size.MinTrack.Y = (int)(600 * _scale);
                         Marshal.StructureToPtr(size, lp, false); return IntPtr.Zero;
-                    case 0x5: Layout(); return IntPtr.Zero;
+                    case 0x5: if (_windowSize.ClientSizeChanged(lp)) Layout(); return IntPtr.Zero;
+                    case N.WindowPosChanging: return N.PrepareWindowPosition(hwnd, wp, lp);
+                    case N.EnterSizeMove: _windowSize.BeginDrag(); return IntPtr.Zero;
+                    case N.ExitSizeMove: _windowSize.EndDrag(hwnd); return IntPtr.Zero;
                     case 0x20A: Layout(_scroll - Math.Sign((short)((wp.ToInt64() >> 16) & 0xffff)) * 60); return IntPtr.Zero;
                     case 0x115:
                         var info = new N.Scroll { Size = (uint)Marshal.SizeOf<N.Scroll>(), Mask = 0x17 };
@@ -273,11 +273,19 @@ namespace Igtap.Tas.UI
                         Layout(target); return IntPtr.Zero;
                     case 0x2E0:
                         _scale = (wp.ToInt64() & 0xffff) / 96f; var rect = Marshal.PtrToStructure<N.Rect>(lp);
-                        N.MoveWindow(hwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, true); Fonts(); Layout(); return IntPtr.Zero;
+                        Fonts();
+                        N.SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top,
+                            N.NoZOrder | N.NoActivate | N.NoCopyBits);
+                        Layout(); return IntPtr.Zero;
                     case 0x111:
                         int id = (int)(wp.ToInt64() & 0xffff), notification = (int)((wp.ToInt64() >> 16) & 0xffff);
                         if (notification == 0) Click(id);
                         if (id == 32 && notification == 1) ShowInputChain();
+                        if (id == 74 && notification == 1 && _channel.Latest is Snapshot snapshot)
+                        {
+                            _map?.SelectRoute(_listedRoutes, SelectedRouteIndex);
+                            RefreshRoutes(snapshot.Search);
+                        }
                         return IntPtr.Zero;
                     case 0x2B:
                         var item = Marshal.PtrToStructure<N.DrawItem>(lp); _theme.Button(item, item.Id == 26 || item.Id == 29, item.Id == 70 + _page, item.Id == 27); return new IntPtr(1);
@@ -322,6 +330,7 @@ namespace Igtap.Tas.UI
             current.Abilities = (Checked(21) ? SearchAbilities.Jump : 0) | (Checked(22) ? SearchAbilities.AirJump : 0) |
                 (Checked(23) ? SearchAbilities.Dash : 0) | (Checked(24) ? SearchAbilities.WallJump : 0);
             current.GlitchPolicy = WallclipAvailable(mode) && Checked(63) ? SearchOptions.WallclipPolicy : "none";
+            current.ExtraWallclipTime = current.TryWallclips && Checked(77);
             current.DisabledUpgrades = SearchUpgrades.None;
             foreach (var control in UpgradeControls)
                 if (!Checked(control.Id)) current.DisabledUpgrades |= control.Upgrade;
@@ -332,11 +341,14 @@ namespace Igtap.Tas.UI
             switch (id)
             {
                 case 70: case 71: case 72: SelectPage(id - 70); break;
-                case 75:
-                    int selected = N.SendMessage(_controls[74], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                case 75: case 76:
+                    int selected = SelectedRouteIndex;
                     var result = _channel.Latest?.Search.Result;
-                    if (result != null && ReferenceEquals(result.Routes, _listedRoutes) && selected >= 0)
-                        ImproveRoute(result.JobId, selected);
+                    if (result != null && ReferenceEquals(result.Routes, _listedRoutes) && result.RouteInputs(selected)?.Length > 0)
+                    {
+                        if (id == 75) ImproveRoute(result.JobId, selected);
+                        else Send(new Command { Action = "searchReplayRoute", Name = result.JobId, Start = selected });
+                    }
                     break;
                 case 4: N.SetWindowText(_controls[3], (_channel.Latest?.Cursor ?? 0).ToString()); break;
                 case 26:
@@ -348,7 +360,11 @@ namespace Igtap.Tas.UI
                 case 27: Send(new Command { Action = "searchCancel" }); break;
                 case 28: RequireMatchingOptions(); Send(new Command { Action = "searchVerify" }); break;
                 case 29: RequireMatchingOptions(); Send(new Command { Action = "searchAccept" }); break;
-                case 35:if(_map==null)_map=new NativeCheckpointMap(_channel,_handle,_visible,ImproveRoute);_map.Open();break;
+                case 35:
+                    _map ??= new NativeCheckpointMap(_channel, _handle, _visible, ImproveRoute, SelectRouteFromMap);
+                    _map.Open();
+                    _map.SelectRoute(_listedRoutes, SelectedRouteIndex);
+                    break;
             }
         }
         private void ImproveRoute(string jobId, int index)
@@ -387,6 +403,7 @@ namespace Igtap.Tas.UI
                 N.SendMessage(_controls[34],0xF1,new IntPtr(options.ExperimentalWorkStealing?1:0),IntPtr.Zero);
                 N.SendMessage(_controls[57],0xF1,new IntPtr(options.GpuAssist && search.GpuSupported ? 1 : 0),IntPtr.Zero);
                 N.SendMessage(_controls[63],0xF1,new IntPtr(options.TryWallclips ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[77], 0xF1, new IntPtr(options.UseWallclipTime ? 1 : 0), IntPtr.Zero);
                 foreach(var setting in new[]{(50,options.UseFrameTarget),(53,options.SecondsPerCheckpoint),(54,options.UseCheckpointLookahead)})N.SendMessage(_controls[setting.Item1],0xF1,new IntPtr(setting.Item2?1:0),IntPtr.Zero);
                 N.SetWindowText(_controls[52],options.FrameAllowance.ToString(CultureInfo.InvariantCulture));N.SetWindowText(_controls[55],options.CheckpointLookaheadFrames.ToString(CultureInfo.InvariantCulture));
                 N.SetWindowText(_controls[65],options.CheckpointArrivals.ToString(CultureInfo.InvariantCulture));
@@ -398,6 +415,7 @@ namespace Igtap.Tas.UI
             string progress = search.Busy ? "  |  " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s elapsed" : "";
             Text(66, result.Status + progress);
             bool staged = options.SecondsPerCheckpoint && !search.ImprovingRoute;
+            int timeBudget = options.Seconds * (staged ? Math.Max(1, result.CheckpointCount) : 1) + result.WallclipExtraSeconds;
             int savedFrames = result.ImprovementBaselineFrames - result.BestFrames;
             string comparison = result.ImprovementBaselineFrames > 0 && result.BestFrames >= 0
                 ? "\r\nSelected " + result.ImprovementBaselineFrames + " frames | Result " + result.BestFrames + " frames | Saved " +
@@ -405,15 +423,17 @@ namespace Igtap.Tas.UI
             Text(30, "Status: " + result.Status + "\r\n" +
                 "Checkpoints " + result.CheckpointsReached+" / "+(options.Checkpoints.Length==0?1:options.Checkpoints.Length)+" | "+
                 "Depth " + result.Depth + " / " + options.FrameLimit + " frames"+(options.UseFrameTarget?" (target "+options.Horizon+")":"")+" | Evaluations " + result.Evaluated + " | Simulated frames " + result.SimulatedFrames +
-                "\r\nElapsed " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s | Search budget " + (staged?options.Seconds*Math.Max(1,result.CheckpointCount):options.Seconds) + " s | PUs " + result.Pus + " | Unsupported rollouts " + result.Unsupported +
-                (staged?"\r\n"+(result.ActiveCheckpoint==0&&result.Finished?"Route complete":"Point "+result.ActiveCheckpoint+" / "+result.CheckpointCount)+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+options.Seconds+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
+                "\r\nElapsed " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s | Search budget " + timeBudget + " s | PUs " + result.Pus + " | Unsupported rollouts " + result.Unsupported +
+                (staged?"\r\n"+(result.ActiveCheckpoint==0&&result.Finished?"Route complete":"Point "+result.ActiveCheckpoint+" / "+result.CheckpointCount)+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+(options.Seconds + result.StageWallclipExtraSeconds)+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
                 (staged&&options.UseCheckpointLookahead?"\r\nLookahead work "+result.LookaheadSimulatedFrames+" frames | Score "+(result.BestScore==double.MaxValue?"--":result.BestScore.ToString("0.0",CultureInfo.InvariantCulture))+(result.LookaheadDistance==double.MaxValue?"":" | Next distance "+result.LookaheadDistance.ToString("0.0",CultureInfo.InvariantCulture)):"")+
                 (result.Seconds > 0 ? " | " + (result.SimulatedFrames / result.Seconds).ToString("0", CultureInfo.InvariantCulture) + " sim frames/s" : "") +
                 "\r\nBest " + (result.BestFrames < 0 ? "--" : result.BestFrames + " frames") + " | Nearest " + (result.NearestDistance == double.MaxValue ? "--" : result.NearestDistance.ToString("0.0", CultureInfo.InvariantCulture)) +
-                " | " + result.Verification + (search.Preview ? " | Native frame " + snapshot.Cursor + " / " + (options.StartFrame + result.Inputs.Length) : "") +
+                " | " + (search.RouteReplayStatus.Length > 0 ? search.RouteReplayStatus : result.Verification) +
+                (search.Preview ? " | Native frame " + snapshot.Cursor + " / " + snapshot.Frames : "") +
                 (result.ChainCombinations > 0 ? "\r\nChain combinations: up to " + result.ChainCombinations : "") +
                 comparison +
                 (options.TryWallclips ? "\r\nWallclip trials " + result.WallclipTrials : "") +
+                (result.WallclipExtraSeconds > 0 ? " | Wallclip time added +" + result.WallclipExtraSeconds + " s" : "") +
                 (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Plateau changes " + result.PlateauDrifts + " | Cached states " + result.StateHits + " / replays " + result.StateReplays :
                  result.Algorithm=="beam" ? "\r\nArchive cells " + result.ArchiveCells + " | Refinements " + result.Refinements + " | Splices " + result.Splices +
                     "\r\nSnapshot hits " + result.StateHits + " | Restored frames " + result.ReplayFrames + " | Cache " + (result.CacheBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB" +
@@ -430,7 +450,9 @@ namespace Igtap.Tas.UI
             foreach (var control in UpgradeControls) N.EnableWindow(_controls[control.Id], editable);
             int mode = N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
             bool beam = mode == 0;
-            N.EnableWindow(_controls[63], editable && WallclipAvailable(mode));
+            bool wallclips = editable && WallclipAvailable(mode);
+            N.EnableWindow(_controls[63], wallclips);
+            N.EnableWindow(_controls[77], wallclips && Checked(63));
             if (!search.GpuSupported && Checked(57))
                 N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
             N.EnableWindow(_controls[57], editable && beam && search.GpuSupported);
@@ -438,6 +460,17 @@ namespace Igtap.Tas.UI
             N.EnableWindow(_controls[65],editable&&Checked(53));
         }
         private bool WallclipAvailable(int mode) => mode != 1 && Checked(21) && _channel.Latest.Search.GameCodeAvailable;
+
+        private int SelectedRouteIndex => N.SendMessage(_controls[74], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+
+        private void SelectRouteFromMap(SearchRoutePreview[] routes, int index)
+        {
+            var search = _channel.Latest?.Search;
+            if (search == null || !ReferenceEquals(routes, search.Result.Routes)) return;
+            RefreshRoutes(search);
+            N.SendMessage(_controls[74], 0x14E, new IntPtr(index), IntPtr.Zero);
+            RefreshRouteButtons(search);
+        }
 
         private void RefreshRoutes(SearchView search)
         {
@@ -455,9 +488,14 @@ namespace Igtap.Tas.UI
                 }
                 N.SendMessage(combo, 0x14E, new IntPtr(routes.Length == 0 ? -1 : 0), IntPtr.Zero);
             }
-            int selected = N.SendMessage(combo, 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
-            bool hasInputs = selected >= 0 && selected < routes.Length && (routes[selected].Winner || routes[selected].Inputs?.Length > 0);
+            RefreshRouteButtons(search);
+        }
+
+        private void RefreshRouteButtons(SearchView search)
+        {
+            bool hasInputs = search.Result.RouteInputs(SelectedRouteIndex)?.Length > 0;
             N.EnableWindow(_controls[75], search.CanStart && search.Result.Finished && hasInputs);
+            N.EnableWindow(_controls[76], search.CanReplayRoute && hasInputs);
         }
 
         private string UnlockText(Snapshot snapshot)

@@ -90,13 +90,15 @@ namespace Igtap.Tas.Core.Search
                     Scheduling = _options.ExperimentalWorkStealing ? "experimental work stealing" : "affinity",
                     Status = "Searching beam", Message = "Archive-guided external search; native verification required." };
             }
-            private bool Stop() => _cancel?.Invoke() == true || _clock.Elapsed.TotalSeconds >= _options.Seconds;
+            private bool TimeIsUp() => _job.WallclipTime?.Expired() ?? _clock.Elapsed.TotalSeconds >= _options.Seconds;
+            private bool Stop() => _cancel?.Invoke() == true || TimeIsUp();
             private bool AtGoal(SearchState state) => state.Checkpoint==_route.Count;
             private bool ExtendingArrivals => _job.CollectArrivals || _job.Objective?.HasLookahead == true;
             internal SearchResult Run()
             {
                 _root = new Node { State = _job.Start.Copy(), Owner = 0 };
                 _root.State.Checkpoint=_route.Advance(0,_root.State.Player.Position);
+                _job.WallclipTime?.Reached(_root.State.Checkpoint);
                 _result.CheckpointsReached=_root.State.Checkpoint;
                 _archive = new Archive(_job);
                 if (Stop()) return Finish();
@@ -151,7 +153,7 @@ namespace Igtap.Tas.Core.Search
             private SearchResult Finish()
             {
                 _result.Status = _cancel?.Invoke() == true ? "Cancelled" : _best != null ? "Candidate found" :
-                    _clock.Elapsed.TotalSeconds >= _options.Seconds ? "Budget reached" : "No candidate";
+                    TimeIsUp() ? "Budget reached" : "No candidate";
                 _result.Message = _best != null ? "Unverified candidate. Verify in game before accepting. Search was heuristic, not exhaustive." :
                     "No solution found within these limits. Unsupported world interactions stop individual rollouts.";
                 if (_best == null && _reasons.Count > 0) _result.Message += " " + _reasons[0];
@@ -172,6 +174,7 @@ namespace Igtap.Tas.Core.Search
                 if (!done && _clock.Elapsed.TotalSeconds - _lastPublish < .15) return;
                 CaptureCacheStatistics(); _result.SimulatedFrames = _frames + _result.ReplayFrames;
                 _result.Seconds = _clock.Elapsed.TotalSeconds; _result.Finished = done;
+                _result.WallclipExtraSeconds = _job.WallclipTime?.AddedSeconds ?? 0;
                 _result.ArchiveCells = _archive?.Cells ?? 0; _result.BlockedExamples = _reasons.ToArray();
                 _result.CheckpointCount=_route.Count;
                 if (_options.GpuAssist) _result.GpuStatus = _gpu?.Status ?? "CPU fallback. GPU screening is unavailable.";
@@ -230,7 +233,7 @@ namespace Igtap.Tas.Core.Search
                             foreach (var rows in techniques.WallclipInputs(maximum))
                             {
                                 if (Stop()) break;
-                                Evaluate(worker, new Candidate { Inputs = rows, Resume = parent, FirstFrame = parent.Depth }, true, batch);
+                                Evaluate(worker, new Candidate { Inputs = rows, Resume = parent, FirstFrame = parent.Depth }, true, batch, wallclipTrial: true);
                                 batch.WallclipTrials++;
                             }
                         maximum = Math.Min(maximum, Math.Max(_options.ChunkFrames, Math.Min(64, (int)Math.Ceiling(_job.Fps * .12))));
@@ -282,7 +285,7 @@ namespace Igtap.Tas.Core.Search
                 }
                 return groups;
             }
-            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain, Batch batch = null)
+            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain, Batch batch = null, bool wallclipTrial = false)
             {
                 batch ??= new Batch(); var sim = worker.Sim; var parent = candidate.Resume ?? _root;
                 sim.Restore(parent.State);
@@ -291,6 +294,7 @@ namespace Igtap.Tas.Core.Search
                 for (int frame = parent.Depth; frame < end && !Stop(); frame++)
                 {
                     var input = candidate.Inputs[frame - candidate.FirstFrame]; long before = sim.State.Pus; batch.Frames++;
+                    bool wasRecentlyJumping = wallclipTrial && sim.State.Player.RecentlyJumped;
                     if (!sim.Step(input, _options.Abilities, out var reason))
                     {
                         Blocked(batch, reason);
@@ -299,9 +303,11 @@ namespace Igtap.Tas.Core.Search
                                 Duration = rows.Count, Depth = frame, State = sim.State.Copy(), BlockedBy = reason, PreviewOnly = true });
                         break;
                     }
+                    _job.WallclipTime?.Reached(sim.State.Checkpoint);
                     batch.Pus += sim.State.Pus - before; rows.Add(input); positions.Add(sim.State.Player.Position);
                     bool goal = AtGoal(sim.State);
-                    if (goal || rows.Count == 16 || frame + 1 == end)
+                    bool takeoff = wallclipTrial && !wasRecentlyJumping && sim.State.Player.RecentlyJumped && sim.State.Player.NormalJump;
+                    if (goal || takeoff || rows.Count == 16 || frame + 1 == end)
                     {
                         parent = new Node { Parent = parent, Rows = rows.ToArray(), Positions = positions.ToArray(), Duration = rows.Count,
                             Depth = frame + 1, Owner = worker.Index, State = sim.State.Copy() };

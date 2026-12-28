@@ -42,8 +42,15 @@ namespace Igtap.Tas.Core.Search
         public int CheckpointArrivals = 1;
         [JsonIgnore] public int FrameLimit=>Horizon+(UseFrameTarget?FrameAllowance:0);
         public SearchCheckpoint[] Checkpoints=Array.Empty<SearchCheckpoint>();
+        public const int MaxForbiddenZones = 64;
+        public ForbiddenZone[] ForbiddenZones = Array.Empty<ForbiddenZone>();
+        public bool ShouldSerializeForbiddenZones() => ForbiddenZones?.Length > 0;
         public string GlitchPolicy = "none";
         [JsonIgnore] public bool TryWallclips => GlitchPolicy == WallclipPolicy;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool ExtraWallclipTime;
+        [JsonIgnore] internal bool UseWallclipTime => TryWallclips && ExtraWallclipTime;
+        public bool ShouldSerializeExtraWallclipTime() => UseWallclipTime;
         public string Mode = "beam", Chain = "R:1-30; R+J:1-6; R:1-40";
         public void Validate(int frames)
         {
@@ -55,6 +62,7 @@ namespace Igtap.Tas.Core.Search
             if(Checkpoints==null || Checkpoints.Length>64)throw new ArgumentException("Use at most 64 checkpoints.");
             foreach(var checkpoint in Checkpoints)checkpoint?.Validate();
             if(Array.Exists(Checkpoints,p=>p==null))throw new ArgumentException("A checkpoint is missing.");
+            ValidateForbiddenZones();
             if (Checkpoints.Length==0 && (!GoalSet || !Movie.Finite(GoalX) || !Movie.Finite(GoalY) || !Movie.Finite(GoalRadius) || GoalRadius < 1 || GoalRadius > 1000))
                 throw new ArgumentException("Set a finite goal with a radius between 1 and 1000.");
             if (((int)Abilities & ~15) != 0) throw new ArgumentException("Unknown search ability.");
@@ -69,7 +77,20 @@ namespace Igtap.Tas.Core.Search
             if(UseCheckpointLookahead&&!SecondsPerCheckpoint)throw new ArgumentException("Checkpoint lookahead requires per-checkpoint time budgets.");
             if (Mode == "chain") InputChain.Parse(Chain, Abilities, FrameLimit);
         }
-        public SearchOptions Copy(){var copy=(SearchOptions)MemberwiseClone();copy.Checkpoints=Checkpoints==null?null:Array.ConvertAll(Checkpoints,p=>p?.Copy());return copy;}
+        internal void ValidateForbiddenZones()
+        {
+            if (ForbiddenZones == null || ForbiddenZones.Length > MaxForbiddenZones)
+                throw new ArgumentException("Use at most " + MaxForbiddenZones + " forbidden zones.");
+            foreach (var zone in ForbiddenZones) zone.Validate();
+        }
+
+        public SearchOptions Copy()
+        {
+            var copy = (SearchOptions)MemberwiseClone();
+            copy.Checkpoints = Checkpoints == null ? null : Array.ConvertAll(Checkpoints, p => p?.Copy());
+            copy.ForbiddenZones = ForbiddenZones?.Length == 0 ? Array.Empty<ForbiddenZone>() : (ForbiddenZone[])ForbiddenZones?.Clone();
+            return copy;
+        }
     }
     public sealed class SearchBody
     {
@@ -116,6 +137,7 @@ namespace Igtap.Tas.Core.Search
         [JsonIgnore] internal SearchRoutes Routes;
         [JsonIgnore] internal bool CollectArrivals;
         [JsonIgnore] internal GeometryGuide Guide;
+        [JsonIgnore] internal WallclipTimeBudget WallclipTime;
         public SearchJob CopyForSearch(){var copy=(SearchJob)MemberwiseClone();copy.Options=Options.Copy();copy.Start=Start.Copy();return copy;}
         public void Validate()
         {
@@ -124,7 +146,7 @@ namespace Igtap.Tas.Core.Search
                 CustomMapCatalog.ValidateId(CustomMapId);
                 if(CustomMapHash==null||CustomMapHash.Length!=64||Array.Exists(CustomMapHash.ToCharArray(),c=>!Uri.IsHexDigit(c)))throw new InvalidDataException("Missing custom-map capture identity.");
             }
-            if (Version != 1 || (Simulator != Backend && Simulator != EngineSearchSpec.Backend) || string.IsNullOrEmpty(Id) || Options == null || Start?.Player == null || Parameters == null || Geometry == null || Geometry.Length > 200000)
+            if ((Version != 1 && Version != 2) || (Simulator != Backend && Simulator != EngineSearchSpec.Backend) || string.IsNullOrEmpty(Id) || Options == null || Start?.Player == null || Parameters == null || Geometry == null || Geometry.Length > 200000)
                 throw new InvalidDataException("Unsupported/incomplete search job.");
             if (Simulator == EngineSearchSpec.Backend) (Engine ?? throw new InvalidDataException("Missing game-code capture.")).Validate();
             else if (Engine != null) throw new InvalidDataException("Engine capture supplied to a static search.");
@@ -138,6 +160,8 @@ namespace Igtap.Tas.Core.Search
                 !Movie.Finite(HalfWidth) || !Movie.Finite(HalfHeight) || HalfWidth <= 0 || HalfHeight <= 0 || HalfWidth > 1000 || HalfHeight > 1000 ||
                 double.IsNaN(Start.Phase) || Start.Phase < 0 || Start.Phase >= .02 || !Movie.Finite(Start.Player.Position.X) || !Movie.Finite(Start.Player.Position.Y))
                 throw new InvalidDataException("Invalid search clock or player shape.");
+            if (Array.Exists(Options.ForbiddenZones, zone => zone.Contains(Start.Player.Position)))
+                throw new InvalidDataException("The selected start frame is inside a forbidden zone.");
             foreach (var shape in Geometry)
                 if (shape == null || !Movie.Finite(shape.MinX) || !Movie.Finite(shape.MinY) || !Movie.Finite(shape.MaxX) || !Movie.Finite(shape.MaxY) ||
                     shape.MaxX <= shape.MinX || shape.MaxY <= shape.MinY || (shape.Kind != "solid" && shape.Kind != "hazard" && shape.Kind != "unsupported"))
@@ -186,6 +210,8 @@ namespace Igtap.Tas.Core.Search
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public long WallclipTrials;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int WallclipExtraSeconds, StageWallclipExtraSeconds;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public string GpuStatus;
         public string Scheduling = "affinity";
         public long Evaluated, SimulatedFrames, Pus, Unsupported, Reached;
@@ -203,6 +229,11 @@ namespace Igtap.Tas.Core.Search
         public SearchRoutePreview[] Routes = Array.Empty<SearchRoutePreview>();
         public bool Finished;
         public string[] BlockedExamples = Array.Empty<string>();
+        internal FrameInput[] RouteInputs(int index)
+        {
+            if (index < 0 || index >= Routes.Length || Routes[index] == null) return null;
+            return Routes[index].Winner ? Inputs : Routes[index].Inputs;
+        }
         public SearchResult Copy() => (SearchResult)MemberwiseClone();
     }
     public static class SearchFiles

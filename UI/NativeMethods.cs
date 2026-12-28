@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -7,6 +8,9 @@ namespace Igtap.Tas.UI
     // Unicode Win32 ABI; pointer-sized fields are essential in Unity's x64 process.
     internal static class NativeMethods
     {
+        internal const uint RedrawOnResize = 0x0001 | 0x0002; // CS_VREDRAW | CS_HREDRAW
+        internal const uint WindowPosChanging = 0x0046, EnterSizeMove = 0x0231, ExitSizeMove = 0x0232;
+        internal const uint NoSize = 0x0001, NoZOrder = 0x0004, NoActivate = 0x0010, NoCopyBits = 0x0100;
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         internal delegate IntPtr WindowProc(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -23,6 +27,8 @@ namespace Igtap.Tas.UI
         [StructLayout(LayoutKind.Sequential)] internal struct Paint { public IntPtr Dc; public int Erase; public Rect Rect; public int Restore, Update; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Reserved; }
         [StructLayout(LayoutKind.Sequential)] internal struct Scroll { public uint Size, Mask; public int Min, Max; public uint Page; public int Position, Track; }
         [StructLayout(LayoutKind.Sequential)] internal struct DrawItem { public uint Type, Id, Item, Action, State; public IntPtr Window, Dc; public Rect Rect; public UIntPtr Data; }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct WindowPosition { public IntPtr Window, InsertAfter; public int X, Y, Width, Height; public uint Flags; }
         [DllImport("gdi32.dll")] internal static extern bool RoundRect(IntPtr dc, int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
         [DllImport("gdi32.dll")] internal static extern IntPtr CreatePen(int style, int width, uint color);
         [DllImport("gdi32.dll")] internal static extern bool MoveToEx(IntPtr dc, int x, int y, IntPtr previous);
@@ -77,7 +83,75 @@ namespace Igtap.Tas.UI
         [DllImport("user32.dll")] internal static extern bool EndDeferWindowPos(IntPtr batch);
         [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
+
+        internal static void PositionChildren(IReadOnlyList<(IntPtr Window, int X, int Y, int Width, int Height, uint Visibility)> positions)
+        {
+            // NOZORDER, NOREDRAW, NOACTIVATE, NOCOPYBITS. The caller repaints
+            // the exposed background and children after the layout is complete.
+            const uint flags = NoZOrder | 0x0008 | NoActivate | NoCopyBits;
+            var batch = BeginDeferWindowPos(positions.Count);
+            foreach (var child in positions)
+            {
+                if (batch == IntPtr.Zero) break;
+                batch = DeferWindowPos(batch, child.Window, IntPtr.Zero, child.X, child.Y, child.Width, child.Height, flags | child.Visibility);
+            }
+            if (batch != IntPtr.Zero && EndDeferWindowPos(batch)) return;
+            foreach (var child in positions)
+                SetWindowPos(child.Window, IntPtr.Zero, child.X, child.Y, child.Width, child.Height, flags | child.Visibility);
+        }
+
+        internal static IntPtr PrepareWindowPosition(IntPtr hwnd, IntPtr wp, IntPtr lp)
+        {
+            // Let the default procedure apply the window's size limits first.
+            IntPtr result = DefWindowProc(hwnd, WindowPosChanging, wp, lp);
+            var position = Marshal.PtrToStructure<WindowPosition>(lp);
+            // Win32 can omit SWP_NOSIZE even when the requested size is unchanged.
+            if ((position.Flags & NoSize) == 0 && GetWindowRect(hwnd, out var current) &&
+                (position.Width != current.Right - current.Left || position.Height != current.Bottom - current.Top))
+            {
+                position.Flags |= NoCopyBits;
+                Marshal.StructureToPtr(position, lp, false);
+            }
+            return result;
+        }
+
+        internal struct WindowSizeState
+        {
+            private uint _clientSize;
+            private bool _inDrag, _resizedDuringDrag;
+
+            internal bool ClientSizeChanged(IntPtr lp)
+            {
+                uint size = unchecked((uint)lp.ToInt64());
+                if (_clientSize == size) return false;
+                _clientSize = size;
+                _resizedDuringDrag |= _inDrag;
+                return (size & 0xffff) != 0 && (size >> 16) != 0;
+            }
+
+            internal void BeginDrag()
+            {
+                _inDrag = true;
+                _resizedDuringDrag = false;
+            }
+
+            internal void EndDrag(IntPtr hwnd)
+            {
+                _inDrag = false;
+                if (_resizedDuringDrag) RepaintLayout(hwnd, true);
+                _resizedDuringDrag = false;
+            }
+        }
+
+        internal static void RepaintLayout(IntPtr hwnd, bool now = false)
+        {
+            // Invalidating just the parent leaves previously copied pixels in child HWNDs.
+            const uint redraw = 0x0001 | 0x0004 | 0x0080 | 0x0400; // INVALIDATE, ERASE, ALLCHILDREN, FRAME
+            RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, redraw | (now ? 0x0100u : 0u)); // RDW_UPDATENOW
+        }
+
         [DllImport("user32.dll")] internal static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+        [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
         [DllImport("user32.dll")] internal static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
         [DllImport("user32.dll")] internal static extern bool InvalidateRect(IntPtr hwnd, ref Rect rect, bool erase);
         [DllImport("user32.dll")] internal static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr id, uint milliseconds, IntPtr callback);
@@ -92,6 +166,7 @@ namespace Igtap.Tas.UI
         [DllImport("user32.dll")] internal static extern bool IsChild(IntPtr parent, IntPtr child);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int maxCount);
         [DllImport("gdi32.dll")] internal static extern IntPtr CreateSolidBrush(uint color);
+        [DllImport("gdi32.dll")] internal static extern IntPtr CreateHatchBrush(int style, uint color);
         [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr value);
         [DllImport("gdi32.dll")] internal static extern uint SetTextColor(IntPtr dc, uint color);
         [DllImport("gdi32.dll")] internal static extern uint SetBkColor(IntPtr dc, uint color);

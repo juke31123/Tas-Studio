@@ -6,6 +6,15 @@ and CPU and GPU settings. **Results** shows progress and copyable search details
 The search and verification buttons are available from every page. Hover over
 a control for an explanation.
 
+## Replay a selected route
+
+When the search finishes, select a route in **Results** or on the
+**Checkpoint map**, then click **Replay selected route** in **Results**.
+IGTAP plays the original TAS up to the search start, then plays the selected
+inputs. This works even if the route missed checkpoints. You can replay
+another route or use **Cancel / discard preview** to return to the original
+TAS. Applying a route still requires **Verify in game**.
+
 ## Improve Run
 
 When a search finishes, select a run on **Results** or the **Checkpoint map**
@@ -66,26 +75,41 @@ In **Advanced options**, enable **Try wallclips** with **Jump** checked in Beam 
 looks for reachable walls on either side, including above the player. It can
 line up or jump toward a wall from the ground, turn away, then turn back and
 press Jump. It can also pass below an overhang and turn back into its far side,
-or try a short turn when the player is already airborne beside a wall. The trials
-vary turn and jump timing at the TAS's recording FPS. The game-code simulator
-decides whether the hitbox position allows a jump. Routes contain ordinary stick
-and jump inputs and go through in-game verification.
+or try a short turn when the player is already airborne beside a wall. After a
+clip jump, both searches can try turning out promptly and re-entering the same
+wall with a fresh Jump press. They vary the reversal, jump cut, and re-entry
+around physics updates at the TAS's recording FPS. Short turn-outs let the
+player continue rising beside the same wall with neutral steering, then
+try turning back and jumping on the same input frame or the next. At a nearby
+stationary wall, the solver checks the player collider's clearance and outward
+velocity after physics updates. It tries the continuations that stay closest
+first, including a turn-out one input frame earlier when the first jump still
+works. The game-code simulator decides whether either jump succeeds. Routes
+contain ordinary stick and jump inputs and go through in-game verification.
 
 The checkbox adds targeted trials. With it off, search still uses the standard
 game physics and can encounter a wallclip through ordinary inputs. Exhaustive
 input-chain mode evaluates the specific inputs and hold lengths you supply.
+
+Enable **Extra time for wallclips** to let Beam or Wave add five seconds if the
+budget expires and a nearby wallclip or repeat clip could help reach the next
+checkpoint. The extension requires **Try wallclips**. It can apply once per
+checkpoint with **Time per checkpoint**, or once per search with a shared
+budget. Results shows how much time was added.
 
 ## Numbered checkpoints
 
 Open **Checkpoint map...** in the Path finder window while paused. **Refresh map**
 captures the currently loaded collider outlines; this is a frozen planning map,
 not a prediction of future moving objects. Blue outlines are solids, red are
-hazards and amber marks other interactions. The player is the cross.
+hazards and amber marks other interactions. The player is the cross. The map
+keeps those outlines visible during search preparation and updates them from
+the reconstructed start state when the search begins.
 
 Select a search route on the right to draw its trajectory. The winner appears
 first, followed by routes ranked by checkpoints reached and closest distance
 to the next checkpoint. A red circle marks a route that stopped at an
-unsupported interaction. Use **Verify in game** to verify the winner.
+blocked interaction or a forbidden zone. Use **Verify in game** to verify the winner.
 
 Click empty map space to append a checkpoint; the list number is the required
 visit order. Drag an existing numbered point to move it. Release inside the map
@@ -102,6 +126,17 @@ is in this map window; free-camera and in-game placement controls have been remo
 Placement does not move the player or record input. The final checkpoint is the
 finish. **Clear route** removes the points; place a new finish before starting
 another search.
+
+Select **Draw forbidden zones** and drag across the map to mark a rectangle.
+Drag an existing rectangle to move it. Click one to select it and use
+**Delete zone** to remove it. Select **Draw forbidden zones** again to return
+to checkpoint editing.
+
+Beam, Wave, and exhaustive input-chain searches reject movement if the player's
+position touches or crosses a marked rectangle. The simulator and in-game
+verification check physics updates as well as recorded frame boundaries. If
+the selected start frame is inside a forbidden zone, move the zone or choose
+a start frame outside it.
 
 All three search modes carry the next required checkpoint in each trajectory,
 branch snapshot and archive state. Touching point 3 before point 2 does not count;

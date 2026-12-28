@@ -46,7 +46,12 @@ namespace Igtap.Tas.Runtime
         private bool _menuToggleRequested;
         internal bool FrameOpen => _frameOpen;
         internal event Action PhysicsStarting, PhysicsCompleted, FrameCompleted;
-        internal void NotifyPhysicsCompleted() { if(_frameOpen && !Frozen) PhysicsCompleted?.Invoke(); }
+        internal void NotifyPhysicsCompleted()
+        {
+            if (!_frameOpen || Frozen) return;
+            PathFinder?.ObserveForbiddenZones();
+            PhysicsCompleted?.Invoke();
+        }
         // Mouse Resume must not change timeScale in the middle of an editor pause.
         // Turn it into an input on the next recorded frame instead.
         internal void RequestMenuToggle()
@@ -297,14 +302,18 @@ namespace Igtap.Tas.Runtime
             _playing=true; Mode=SessionMode.Playback; _seek=frame; _searchSeek=true;
             _resumeSingle=false; _resumeAtEnd=true; Status="Capturing the native prefix to frame " + frame + ".";
         }
-        internal void VerifySearchCandidate(Movie candidate)
+        internal void PlaySearchCandidate(Movie candidate, bool verify)
         {
-            if (!Active || !Frozen || HasPendingEdits || SearchPreview) throw new InvalidOperationException("Pause at the prepared start before verification.");
+            if (!Active || !Frozen || HasPendingEdits || verify && SearchPreview)
+                throw new InvalidOperationException("Pause the TAS before starting a Path finder replay.");
             var replay = ValidatePlayback(candidate, -1);
-            var original = Movie; bool dirty = Dirty;
-            _searchReturnRecording = Mode == SessionMode.Recording;
+            var original = _searchOriginal ?? Movie;
+            bool dirty = SearchPreview ? _searchOriginalDirty : Dirty;
+            if (!SearchPreview) _searchReturnRecording = Mode == SessionMode.Recording;
             Release(); _searchOriginal = original; _searchOriginalDirty = dirty;
-            Movie = candidate; Begin(true, replay.Start, replay.Notice); Status = "Verifying Path finder candidate in the native game." + _replayNotice;
+            Movie = candidate; Dirty = false;
+            Begin(true, replay.Start, replay.Notice);
+            Status = (verify ? "Verifying Path finder candidate in the native game." : "Replaying the selected Path finder route.") + _replayNotice;
         }
         internal void RestoreSearchOriginal(Movie original)
         {
@@ -578,7 +587,10 @@ namespace Igtap.Tas.Runtime
                             // Timing is an observed fact even when edited movement
                             // has no independent reference probe. Keep both distinct.
                             if (frame.FixedTicks < 0 || frame.PuPhase < 0)
-                            { frame.FixedTicks = _fixedTicks; frame.PuPhase = PuPhase; Dirty = true; }
+                            {
+                                frame.FixedTicks = _fixedTicks; frame.PuPhase = PuPhase;
+                                if (!SearchPreview) Dirty = true;
+                            }
                             frame.PreviousFixedTicks = -1;
                             // A recording rebuild observes the changed prefix afresh.
                             // These become recording references, not independent proof.

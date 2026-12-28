@@ -30,6 +30,39 @@ internal static class CheckpointBudgetTests
     {
         int checks=0;void Check(bool value,string why){if(!value)throw new Exception(why);checks++;}
         void Reject(Action action,string why){try{action();}catch{checks++;return;}throw new Exception("Expected rejection: "+why);}
+        double now = 0;
+        var noOpportunity = new WallclipTimeBudget(() => now, 10, 2);
+        now = 10;
+        Check(noOpportunity.Expired() && noOpportunity.AddedSeconds == 0, "A search without a useful wall stops at the original deadline.");
+        noOpportunity.Consider(0);
+        Check(noOpportunity.Expired(), "A late worker cannot reopen a search after the deadline.");
+        var stale = new WallclipTimeBudget(() => now, 10, 2);
+        stale.Consider(0);
+        stale.Reached(1);
+        Check(stale.Expired() && stale.AddedSeconds == 0, "A wallclip for a checkpoint already reached cannot buy extra time.");
+        var complete = new WallclipTimeBudget(() => now, 10, 2);
+        complete.Consider(1);
+        complete.Reached(2);
+        Check(complete.Expired() && complete.AddedSeconds == 0, "A complete route needs no wallclip extension.");
+        var current = new WallclipTimeBudget(() => now, 10, 2);
+        current.Reached(1);
+        current.Consider(1);
+        System.Threading.Tasks.Parallel.For(0, 16, _ =>
+        {
+            if (current.Expired()) throw new Exception("A promising wallclip should grant extra time to every worker.");
+        });
+        Check(current.AddedSeconds == 5, "Concurrent workers share one wallclip extension.");
+        now = 14.99;
+        Check(!current.Expired(), "The first extension remains open until the adjusted deadline.");
+        now = 15;
+        current.Consider(1);
+        Check(current.Expired() && current.AddedSeconds == 5, "Further wallclip attempts cannot extend the budget again.");
+        var timingOptions = new SearchOptions { ExtraWallclipTime = true };
+        Check(!timingOptions.UseWallclipTime && !Newtonsoft.Json.JsonConvert.SerializeObject(timingOptions).Contains("ExtraWallclipTime"),
+            "The extra search time is inactive and omitted from a job with wallclips disabled.");
+        timingOptions.GlitchPolicy = SearchOptions.WallclipPolicy;
+        Check(Newtonsoft.Json.JsonConvert.DeserializeObject<SearchOptions>(Newtonsoft.Json.JsonConvert.SerializeObject(timingOptions)).UseWallclipTime,
+            "An enabled wallclip extension survives job serialization.");
         var job=SearchTests.FlatJob();job.Options.Horizon=5;job.Options.Seconds=1;job.Options.Workers=1;
         Check(job.Options.FrameAllowance==1000&&!job.Options.UseFrameTarget,"Frame allowance defaults to 1000 and the hard maximum remains the default mode.");
         var bounded=new SectionSearch().Run(job,()=>false,null);

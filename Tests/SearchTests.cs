@@ -46,6 +46,35 @@ internal static class SearchTests
                 var rightWall = WallclipInputs.ForWall(1, true, -1, fps, phase, 1, 5).ToArray();
                 Check(rightWall.Length > 0 && rightWall.All(rows => rows.Length <= 5 && !rows[0].Down(Buttons.Jump) &&
                     rows.Skip(1).Any(i => i.Down(Buttons.Jump))), "Each trial releases and re-presses Jump within its frame budget");
+                foreach (bool heldJump in new[] { false, true })
+                {
+                    var right = WallclipInputs.Reclip(1, 0, heldJump, fps, phase, 1, 2, 9, 23, 150).ToArray();
+                    var left = WallclipInputs.Reclip(-1, 0, heldJump, fps, phase, 1, 2, 9, 23, 150).ToArray();
+                    CheckMirroredTrials(right, left, $"Repeat wallclip steering mirrors at {fps} FPS");
+                    Check(right.Length <= 8 && right.All(rows =>
+                    {
+                        int turn = Array.FindIndex(rows, row => row.X > 0);
+                        return rows.Length <= 150 && rows[0].X == -1 && turn > 0 &&
+                            rows.Take(turn).All(row => row.X <= 0) && rows.Skip(turn).All(row => row.X == 1) &&
+                            (rows[turn].Pressed(Buttons.Jump, rows[turn - 1]) ||
+                                rows[turn + 1].Pressed(Buttons.Jump, rows[turn])) &&
+                            rows.All(row => (row.Held & ~Buttons.Jump) == 0 && !row.ExactEdges);
+                    }), $"Repeat trials steer out, turn back, and re-press Jump at {fps} FPS");
+                    Check(right.Any(rows =>
+                    {
+                        int turn = Array.FindIndex(rows, row => row.X > 0);
+                        return turn > 1 && rows.Skip(1).Take(turn - 1).All(row => row.X == 0) &&
+                            rows[turn].Pressed(Buttons.Jump, rows[turn - 1]) &&
+                            (!heldJump || rows.Take(turn - 1).All(row => row.Down(Buttons.Jump)));
+                    }), $"A one-frame turn-out can preserve the rise and jump on the return turn at {fps} FPS");
+                    var alreadyAway = WallclipInputs.Reclip(-1, 0, heldJump, fps, phase, 1, 2, 9, 23, 150, facingAway: true);
+                    Check(alreadyAway.Any(rows =>
+                    {
+                        int turn = Array.FindIndex(rows, row => row.X < 0);
+                        return turn > 1 && rows.Take(turn).All(row => row.X == 0) &&
+                            rows[turn].Pressed(Buttons.Jump, rows[turn - 1]);
+                    }), $"Facing away already allows a neutral ascent before a left-wall reclip at {fps} FPS");
+                }
                 foreach (bool launch in new[] { false, true })
                 {
                     var rightSetups = WallclipInputs.Setups(1, launch, true, fps, phase, 1, 3, 5, 8, 65).ToArray();
@@ -84,6 +113,16 @@ internal static class SearchTests
             }
             Check(!WallclipInputs.ForWall(1, true, 0, 144, 0, 1, 1).Any(), "One frame cannot contain a turn and new jump press");
             Check(!WallclipInputs.ForWall(1, true, 0, 144, 0, 0, 10).Any(), "No wallclip trials while the game clock is frozen");
+            Check(!WallclipInputs.Reclip(1, 0, true, 144, 0, 0, 1, 8, 24, 150).Any() &&
+                !WallclipInputs.Reclip(1, 0, true, 144, 0, 1, 1, 8, 24, 2).Any(),
+                "Repeat wallclips require a running clock and room for both turns and a press");
+            float close = WallclipInputs.ClearanceCost(1, 100, 99, 0);
+            Check(close == WallclipInputs.ClearanceCost(-1, -100, -99, 0), "Wall clearance is symmetric");
+            Check(close < WallclipInputs.ClearanceCost(1, 100, 95, 0), "A closer hitbox edge ranks first");
+            Check(close < WallclipInputs.ClearanceCost(1, 100, 99, -100), "Outward drift hurts a close wall approach");
+            Check(close < WallclipInputs.ClearanceCost(1, 100, 101, 0), "Pushing the back into the wall hurts the ascent");
+            Check(float.IsPositiveInfinity(WallclipInputs.ClearanceCost(1, 100, float.NegativeInfinity, 0)),
+                "A missing collider edge does not rank as a close approach");
             Check(!WallclipInputs.Setups(1, true, false, 144, 0, 1, 3, 5, 8, 5).Any(),
                 "Wallclip setups require room for the second jump within the remaining frame budget");
             Check(WallclipInputs.ForWall(1, false, 0, 144, 0, 1, 5).First()[0].X == 1,

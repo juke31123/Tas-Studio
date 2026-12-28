@@ -12,13 +12,16 @@ namespace Igtap.Tas.Core.Search
     public sealed class CheckpointRoute
     {
         private readonly SearchCheckpoint[] _points;
+        private readonly ForbiddenZone[] _zones;
         private readonly double[] _remaining;
         public int Count=>_points.Length;
+        public bool HasForbiddenZones => _zones.Length != 0;
         public SearchCheckpoint this[int index]=>_points[index];
         public CheckpointRoute(SearchOptions options)
         {
             _points=options.Checkpoints.Length==0?new[]{new SearchCheckpoint{X=options.GoalX,Y=options.GoalY,Radius=options.GoalRadius}}:
                 Array.ConvertAll(options.Checkpoints,p=>p.Copy());
+            _zones = options.ForbiddenZones;
             _remaining=new double[Count];
             for(int i=Count-2;i>=0;i--)_remaining[i]=_remaining[i+1]+Math.Max(0,Distance(_points[i].X,_points[i].Y,_points[i+1])-_points[i+1].Radius);
         }
@@ -30,6 +33,7 @@ namespace Igtap.Tas.Core.Search
             return progress;
         }
         public SearchCheckpoint Next(int progress)=>_points[Math.Min(progress,Count-1)];
+        public string BlockedBy(MotionVector from, MotionVector to) => ForbiddenZone.BlockedBy(_zones, from, to);
         public double DistanceToNext(SearchState state)=>state.Checkpoint==Count?0:Distance(state.Player.Position.X,state.Player.Position.Y,Next(state.Checkpoint));
         public double DistanceToNext(int progress, MotionVector position) => progress >= Count ? 0 :
             Math.Max(0, Distance(position.X, position.Y, Next(progress)) - Next(progress).Radius);
@@ -51,7 +55,18 @@ namespace Igtap.Tas.Core.Search
             (_inner as IWallclipSearchSimulation)?.WallclipInputs(framesRemaining) ?? Array.Empty<FrameInput[]>();
         public void Restore(SearchState state){int progress=state.Checkpoint;_inner.Restore(state);_progress=progress;State.Checkpoint=progress;}
         public bool Step(FrameInput input,SearchAbilities abilities,out string reason)
-        {bool alive=_inner.Step(input,abilities,out reason);if(alive)_progress=_route.Advance(_progress,State.Player.Position);State.Checkpoint=_progress;return alive;}
+        {
+            var previous = State.Player.Position;
+            bool alive = _inner.Step(input, abilities, out reason);
+            if (alive)
+            {
+                reason = _route.BlockedBy(previous, State.Player.Position);
+                alive = reason == null;
+                if (alive) _progress = _route.Advance(_progress, State.Player.Position);
+            }
+            State.Checkpoint = _progress;
+            return alive;
+        }
         public object CaptureBranch()=>new Branch{Owner=this,Token=(_inner as IBranchSearchSimulation)?.CaptureBranch(),State=_inner is IBranchSearchSimulation?null:State.Copy(),Progress=_progress};
         public void RestoreBranch(object token)
         {

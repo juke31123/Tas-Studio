@@ -18,6 +18,7 @@ namespace Igtap.Tas.UI
         private readonly IntPtr _owner;
         private readonly bool _visible;
         private readonly N.WindowProc _procedure;
+        private N.WindowSizeState _windowSize;
         private readonly Dictionary<int, IntPtr> _controls = new Dictionary<int, IntPtr>();
         private readonly List<IntPtr> _brushes = new List<IntPtr>();
         private readonly NativeTheme _theme = new NativeTheme();
@@ -48,7 +49,7 @@ namespace Igtap.Tas.UI
                 _className = "TasStudio.FrameEditor." + Guid.NewGuid().ToString("N");
                 foreach (uint color in new uint[] { NativeTheme.Back, NativeTheme.Panel, NativeTheme.Raised, NativeTheme.Held, 0x604129, NativeTheme.Border,
                     0x202048, 0x3535A0, 0x35357C, 0x303064 }) _brushes.Add(N.CreateSolidBrush(color));
-                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Style = 8, Procedure = Marshal.GetFunctionPointerForDelegate(_procedure),
+                var wc = new N.WindowClass { Size = (uint)Marshal.SizeOf<N.WindowClass>(), Style = 8 | N.RedrawOnResize, Procedure = Marshal.GetFunctionPointerForDelegate(_procedure),
                     Instance = N.GetModuleHandle(null), Cursor = N.LoadCursor(IntPtr.Zero, new IntPtr(32512)), Background = _brushes[0], Name = _className };
                 if (N.RegisterClassEx(ref wc) == 0) { _className = null; throw new Win32Exception(Marshal.GetLastWin32Error()); }
             }
@@ -98,19 +99,27 @@ namespace Igtap.Tas.UI
         private void Fonts()
         {
             _theme.Scale(_scale); _tooltips?.Scale(_scale); _font = _theme.Mono;
-            foreach (var c in _controls.Values) N.SendMessage(c, 0x30, _theme.Normal, new IntPtr(1));
+            foreach (var c in _controls.Values) N.SendMessage(c, 0x30, _theme.Normal, IntPtr.Zero);
         }
         private void Layout()
         {
             if (_handle == IntPtr.Zero || _controls.Count == 0) return;
             CloseCell(false);
-            int width = Width, button = (width - 32) / 8;
+            int width = Width, height = Height;
+            if (width <= 0 || height <= 0) return;
+            int button = (width - 32) / 8;
+            var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height, uint Visibility)>(_controls.Count);
+            void Move(int id, int x, int y, int w, int h) => moves.Add((_controls[id],
+                (int)(x * _scale), (int)(y * _scale), (int)(w * _scale), (int)(h * _scale), 0));
             Move(10, 16, 8, width - 32, 44);
             var toolbar = new[] { 1, 2, 14, 3, 15, 4, 5, 6 };
             for (int i = 0; i < toolbar.Length; i++) Move(toolbar[i], 16 + button * i + (i >= 3 ? 8 : 0), 58, button - (i == 7 ? 12 : 4), 30);
             Move(7, 16, 98, 120, 28); Move(8, 140, 98, 64, 28); Move(9, 212, 98, 100, 28);
             Move(12, 320, 98, 110, 28); Move(13, 438, 98, 90, 28); Move(16, 536, 98, width - 552, 28);
-            Move(11, 16, Height - 65, width - 32, 58); UpdateScroll(); Invalidate();
+            Move(11, 16, height - 65, width - 32, 58);
+            N.PositionChildren(moves);
+            UpdateScroll();
+            N.RepaintLayout(_handle);
         }
         private int Width { get { N.GetClientRect(_handle, out var r); return (int)(r.Right / _scale); } }
         private int Height { get { N.GetClientRect(_handle, out var r); return (int)(r.Bottom / _scale); } }
@@ -123,7 +132,6 @@ namespace Igtap.Tas.UI
             return Rect(left, top, column == 0 ? 88 : CellWidth, RowHeight);
         }
         private N.Rect Rect(int x, int y, int w, int h) => new N.Rect { Left = (int)(x * _scale), Top = (int)(y * _scale), Right = (int)((x + w) * _scale), Bottom = (int)((y + h) * _scale) };
-        private void Move(int id, int x, int y, int w, int h) => N.MoveWindow(_controls[id], (int)(x * _scale), (int)(y * _scale), (int)(w * _scale), (int)(h * _scale), true);
         private void Invalidate() { if (_handle != IntPtr.Zero) N.InvalidateRect(_handle, IntPtr.Zero, false); }
         private void InvalidateGrid()
         {
@@ -155,10 +163,16 @@ namespace Igtap.Tas.UI
                     case 0x24:
                         var size = Marshal.PtrToStructure<N.MinMax>(lp); size.MinTrack.X = (int)(720 * _scale); size.MinTrack.Y = (int)(520 * _scale);
                         Marshal.StructureToPtr(size, lp, false); return IntPtr.Zero;
-                    case 0x5: Layout(); return IntPtr.Zero;
+                    case 0x5: if (_windowSize.ClientSizeChanged(lp)) Layout(); return IntPtr.Zero;
+                    case N.WindowPosChanging: return N.PrepareWindowPosition(hwnd, wp, lp);
+                    case N.EnterSizeMove: _windowSize.BeginDrag(); return IntPtr.Zero;
+                    case N.ExitSizeMove: _windowSize.EndDrag(hwnd); return IntPtr.Zero;
                     case 0x2E0:
                         _scale = (wp.ToInt64() & 0xffff) / 96f; var rect = Marshal.PtrToStructure<N.Rect>(lp);
-                        N.MoveWindow(hwnd, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, true); Fonts(); Layout(); return IntPtr.Zero;
+                        Fonts();
+                        N.SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top,
+                            N.NoZOrder | N.NoActivate | N.NoCopyBits);
+                        Layout(); return IntPtr.Zero;
                     case 0xF: Paint(hwnd); return IntPtr.Zero;
                     case 0x2B:
                         var item = Marshal.PtrToStructure<N.DrawItem>(lp);

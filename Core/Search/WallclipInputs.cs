@@ -5,6 +5,16 @@ namespace Igtap.Tas.Core.Search
 {
     internal static class WallclipInputs
     {
+        internal static float ClearanceCost(int wallSide, float wallX, float colliderEdge, float velocityX)
+        {
+            if (!Movie.Finite(wallX) || !Movie.Finite(colliderEdge) || !Movie.Finite(velocityX))
+                return float.PositiveInfinity;
+            float clearance = wallSide * (wallX - colliderEdge);
+            float separation = clearance >= 0 ? clearance : -3 * clearance;
+            float outwardDrift = Math.Max(0, -wallSide * velocityX) * (float)FrameTiming.PuSeconds;
+            return separation + 2 * outwardDrift;
+        }
+
         public static IEnumerable<FrameInput[]> CrossUnder(int travelSide, bool launch, bool heldJump, int fps, double phase,
             float scale, int travelPus, int turnPus, int limit)
         {
@@ -119,6 +129,53 @@ namespace Igtap.Tas.Core.Search
             int lead = untilPu + 1;
             if (facingRight != (side > 0) && lead + 1 < framesRemaining)
                 yield return TurnAndJump(-side, y, lead, 1, jumpHold, framesRemaining);
+        }
+
+        public static IEnumerable<FrameInput[]> Reclip(int side, float y, bool heldJump, int fps,
+            double phase, float scale, int escapePus, int cutPus, int apexPus, int limit, bool facingAway = false)
+        {
+            double framesPerPu = FrameTiming.PuSeconds * fps / scale;
+            if (limit < 3 || !(framesPerPu > 0 && framesPerPu <= 16)) yield break;
+
+            // FixedUpdate sees the previous input update. If the next frame
+            // already has a PU, allow for it before timing the reversal.
+            int firstPu = FrameTiming.FramesUntilPu(phase, fps, scale) == 1 ? 1 : 0;
+            int AtPu(int count) => Math.Max(1, (int)Math.Ceiling((count + firstPu) * framesPerPu - phase * fps / scale - 1e-9) - 1);
+            int tap = AtPu(1), exit = AtPu(escapePus);
+            int cut = AtPu(cutPus), apex = AtPu(apexPus), later = AtPu(apexPus + 1);
+            int tail = 2 * (int)Math.Ceiling(framesPerPu) + 1;
+            var timings = new (int Exit, int Turn, int Release, int JumpDelay)[]
+            {
+                (tap, tap, tap, 1),
+                (exit, exit, exit, 1),
+                // Turn out on an input frame, then preserve the ascent beside
+                // the wall. Try pressing Jump on the return turn and just after it.
+                (1, apex, apex - 1, 0),
+                (0, apex, apex - 1, 0),
+                (1, later, later - 1, 1),
+                (exit, Math.Max(exit, AtPu(cutPus + 1)), cut, 1),
+                (tap, Math.Max(tap, AtPu(cutPus + 1)), cut, 1),
+                (exit, Math.Max(exit, apex), Math.Max(exit, apex) - 1, 1),
+                (exit, Math.Max(exit, later), Math.Max(exit, apex), 1),
+            };
+            var seen = new HashSet<(int, int, int, int)>();
+            foreach (var timing in timings)
+            {
+                if (timing.Exit == 0 && !facingAway) continue;
+                int press = timing.Turn + timing.JumpDelay;
+                int release = heldJump ? Math.Max(0, Math.Min(timing.Release, press - 1)) : 0;
+                if (press >= limit || !seen.Add((timing.Exit, timing.Turn, release, press))) continue;
+                var rows = new FrameInput[Math.Min(limit, press + tail)];
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    // Leave the overlap promptly, then brake with neutral
+                    // while rising beside the same wall. Re-enter with a new
+                    // Jump press so the game's ground check decides the result.
+                    rows[i] = new FrameInput { X = i < timing.Exit ? -side : i < timing.Turn ? 0 : side, Y = y,
+                        Held = i >= press || i < release ? Buttons.Jump : Buttons.None };
+                }
+                yield return rows;
+            }
         }
 
         private static FrameInput[] TurnAndJump(int turn, float y, int lead, int release, int hold, int limit)

@@ -31,6 +31,28 @@ namespace IGTAP.EngineSim
         // across a script transform write before the next PU. A temporary
         // broad-phase separation must not turn a continuing stay into enter.
         public bool StudioFrames;
+        public float StudioPlayerColliderEdge(int side)
+        {
+            // Read the applied fixtures without syncing pending transforms.
+            float edge = side > 0 ? float.NegativeInfinity : float.PositiveInfinity;
+            foreach (var collider in _player.Colliders)
+            {
+                if (!collider.Collider.isActiveAndEnabled) continue;
+                foreach (b2Fixture fixture in collider.Fixtures)
+                {
+                    if (fixture.IsSensor()) continue;
+                    var shape = fixture.GetShape();
+                    var pose = fixture.GetBody().GetTransform();
+                    for (int child = 0; child < shape.GetChildCount(); child++)
+                    {
+                        shape.ComputeAABB(out b2AABB bounds, pose, child);
+                        edge = side > 0 ? MathF.Max(edge, bounds.upperBound.x) : MathF.Min(edge, bounds.lowerBound.x);
+                    }
+                }
+            }
+            return edge;
+        }
+
         // Optional diagnostics only; candidates never depend on this observer.
         public Action<Collider2D, Collider2D, int> StudioContact;
         public Action<MonoBehaviour, int, object, bool> StudioMessage;
