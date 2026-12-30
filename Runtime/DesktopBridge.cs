@@ -97,11 +97,12 @@ namespace Igtap.Tas.Runtime
                     _session.Trajectory?.Refresh(); break;
                 case "searchOpen": _session.PathFinder.Open(); break;
                 case "searchMap": _session.PathFinder.CaptureMap(); break;
+                case "searchLoadMap": _session.PathFinder.LoadLayout(c.Name, c.SearchOptions ?? throw new ArgumentException("Missing map layout.")); break;
                 case "searchCheckpoints": _session.PathFinder.SetCheckpoints(c.SearchOptions?.Checkpoints??throw new ArgumentException("Missing checkpoints.")); break;
                 case "searchForbiddenZones": _session.PathFinder.SetForbiddenZones(c.SearchOptions?.ForbiddenZones); break;
                 case "searchCheckpointPlayer": var point=_session.Adapter.SearchWorldPosition();_session.PathFinder.AppendCheckpoint(point.X,point.Y,c.Value);break;
                 case "searchStart": _session.PathFinder.Start(c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
-                case "searchImprove": _session.PathFinder.Improve(c.Name, c.Start, c.SearchOptions ?? throw new ArgumentException("Missing search options.")); break;
+                case "searchImprove": _session.PathFinder.Improve(c.Name, c.Start, c.SearchOptions ?? throw new ArgumentException("Missing search options."), c.ImprovementSeconds, c.AvoidCrossings); break;
                 case "searchReplayRoute": _session.PathFinder.ReplayRoute(c.Name, c.Start); break;
                 case "searchCancel": _session.PathFinder.DiscardPreview(); break;
                 case "searchVerify": _session.PathFinder.Verify(); break;
@@ -226,6 +227,10 @@ namespace Igtap.Tas.Runtime
                     TrajectoryFrames = _session.Trajectory?.Horizon ?? 280,
                     TrajectoryStatus = _session.Trajectory?.Status ?? "Trajectory preview unavailable.",
                     Search = new SearchView { Options = _session.PathFinder.Options.Copy(), Result = _session.PathFinder.Result.Copy(),
+                        ImprovementSeconds = _session.PathFinder.ImprovementSeconds,
+                        AvoidCrossings = _session.PathFinder.AvoidCrossings,
+                        LayoutDirectory = _session.PathFinder.LayoutDirectory, LayoutMap = _session.PathFinder.LayoutMap,
+                        Recorded = _session.PathFinder.Recorded,
                         Geometry=_session.PathFinder.MapGeometry,MapRevision=_session.PathFinder.MapRevision,Player=_session.PathFinder.MapPlayer,
                         CapturedMapKey=_session.PathFinder.MapKey, ReconstructingMap=_session.PathFinder.ReconstructingMap,
                         ResultMapKey=_session.PathFinder.ResultMapKey, ImprovingRoute=_session.PathFinder.ImprovingRoute,

@@ -40,6 +40,7 @@ internal static class SearchTests
             Reject(() => bad.Options.Validate(0), "Exhaustive search preserves the authored chain");
             bad.Options.Mode = "beam"; bad.Options.Abilities = SearchAbilities.None;
             Reject(() => bad.Options.Validate(0), "Wallclip trials respect the Jump permission");
+            DoubleWallclipChecks(Check, CheckMirroredTrials);
             foreach (int fps in new[] { 30, 50, 144, 280 })
             {
                 double phase = FrameTiming.InitialPhase(fps);
@@ -243,5 +244,89 @@ internal static class SearchTests
             Console.WriteLine("PASS: " + count + " external search, simulation boundaries, snapshots, parallelism, and cancellation checks (experimental static model).");
         }
         finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
+    }
+    private static void DoubleWallclipChecks(Action<bool,string> check, Action<FrameInput[][],FrameInput[][],string> mirror)
+    {
+        // Double Wall, 144 FPS. Frame 153 turns left, PU 154 changes facing,
+        // 156 steers away, 157 jumps. Then 190 turns back, 193 presses Jump,
+        // and the PU on frame 194 consumes the second press.
+        const double phase = .012083333333333248;
+        FrameInput[][] Trials(int side, int fps, double start, int limit = 180, float scale = 1, float rise = 0) =>
+            WallclipInputs.Climb(side, 1, false, fps, start, scale, 50, 805, 27, limit,
+                WallclipInputs.ClimbEntry.Aligned, rise).ToArray();
+        bool Reference(FrameInput[] rows, int first)
+        {
+            if (rows.Length < 195 - first) return false;
+            for (int f = first; f <= 194; f++)
+            {
+                var row = rows[f - first];
+                int x = f < 156 || f >= 190 ? -1 : f == 156 ? 1 : 0;
+                bool jump = f >= 154 && f < 190 || f >= 193;
+                if (row.X != x || row.Y != 1 || row.Held != (jump ? Buttons.Jump : Buttons.None) || row.ExactEdges) return false;
+            }
+            return true;
+        }
+        var left = Trials(-1,144,phase);
+        check(left.Any(rows => Reference(rows,153)), "The linked trial reproduces both observed presses and the one-frame turn-out.");
+        check(Trials(-1,144,phase,42).Any(rows => Reference(rows,153)) &&
+            Trials(-1,144,phase,41).All(rows => rows.Length <= 41 && !Reference(rows,153)),
+            "The horizon must include the PU consuming the second press.");
+        check(WallclipInputs.Climb(-1,1,true,144,.0059722222222222,1,29,805,27,90,
+            WallclipInputs.ClimbEntry.JumpBuffered,0).Any(rows => Reference(rows,155)),
+            "A first jump already buffered at a wall keeps its original press.");
+        check(WallclipInputs.Climb(-1,1,true,144,.0068055555555555,1,805,805,27,80,
+            WallclipInputs.ClimbEntry.Aligned,0).Any(rows => Reference(rows,158)),
+            "A checkpoint after the jump PU can resume directly into neutral ascent.");
+        check(WallclipInputs.Climb(-1,1,true,144,.0031944444444444,1,697,805,27,80,
+            WallclipInputs.ClimbEntry.Aligned,0).Any(rows => Reference(rows,169)),
+            "An intermediate checkpoint after the recent-jump timer expires can still try re-entry.");
+        check(Trials(1,144,phase,2).Length==0 && Trials(1,144,phase,100,0).Length==0 &&
+            Trials(1,30,phase).Length==0, "Skip unavailable input slots and frozen or insufficient frame budgets.");
+        var balanced=Trials(-1,144,phase,rise:372);
+        foreach (int side in new[] { -1, 1 })
+        {
+            // At input 130 the player is still below the wall. The takeoffs
+            // for this balanced approach are consumed on frames 157 and 203.
+            var approach = WallclipInputs.Climb(side, 0, true, 144, .01236111111111, 1, 400, 805, 27, 190,
+                WallclipInputs.ClimbEntry.Aligned, 414, approaching:true).Single();
+            check(approach.Take(20).All(row => row.X == 0 && row.Down(Buttons.Jump)) &&
+                approach[23].X == side && approach[24].Down(Buttons.Jump) && approach[26].X == -side &&
+                approach[69].X == side && !approach[69].Down(Buttons.Jump) && approach[72].Down(Buttons.Jump),
+                "The overhead approach accounts for existing lift and preserves the one-input turn-out in either direction.");
+            check(!WallclipInputs.Climb(side, 0, true, 144, .01236111111111, 1, 400, 805, 27, 70,
+                WallclipInputs.ClimbEntry.Aligned, 414, approaching:true).Any(),
+                "No extra trial if the approach has too few frames for the second jump.");
+        }
+        check(balanced.Length==left.Length+1 && balanced[0].Last().X==0 && balanced[0].Last().Down(Buttons.Jump) &&
+            left.All(rows=>balanced.Any(variant=>variant.SequenceEqual(rows))),
+            "A high goal adds a sustained, height-balanced ascent without removing the other trials.");
+        foreach (int fps in new[]{50,60,100,120,144,165,244,280})
+        {
+            var clock=new FrameTiming(fps);
+            var right=Trials(1,fps,clock.Phase);
+            mirror(right,Trials(-1,fps,clock.Phase),$"Linked clips mirror at {fps} FPS.");
+            var timings=new System.Collections.Generic.HashSet<int>();
+            foreach(var rows in right)
+            {
+                var schedule=new FrameTiming(fps);
+                var fixedInputs=new System.Collections.Generic.List<FrameInput>();
+                FrameInput previous=default;
+                foreach(var row in rows)
+                {
+                    if (schedule.Advance(1)>0) fixedInputs.Add(previous);
+                    previous=row;
+                }
+                int turn=fixedInputs.FindIndex(row=>row.X==1);
+                int back=fixedInputs.FindIndex(turn+2,row=>row.X==1);
+                check(turn>=0 && back>turn+2 && !fixedInputs[turn].Down(Buttons.Jump) &&
+                    fixedInputs[turn+1].X==-1 && fixedInputs[turn+1].Down(Buttons.Jump) &&
+                    fixedInputs.Skip(turn+2).Take(back-turn-2).All(row=>row.X==0 && row.Down(Buttons.Jump)) &&
+                    !fixedInputs[back].Down(Buttons.Jump) && fixedInputs[back+1].Down(Buttons.Jump) &&
+                    rows.All(row=>!row.ExactEdges && row.Press==0 && row.Release==0 && (row.Held & ~Buttons.Jump)==0),
+                    $"A {fps} FPS linked trial has a one-PU exit, neutral rise and a real second press.");
+                timings.Add(back-turn-1);
+            }
+            check(timings.SetEquals(new[]{9,12,22}),$"The early, observed and late return timings stay aligned to PUs at {fps} FPS.");
+        }
     }
 }

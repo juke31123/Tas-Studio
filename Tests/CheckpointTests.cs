@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.IO;
 using Igtap.Tas.Core;
 using Igtap.Tas.Core.Search;
 
@@ -10,9 +11,61 @@ internal static class CheckpointTests
         int count=0;
         void Check(bool value,string reason){if(!value)throw new Exception(reason);count++;}
         void Reject(Action action,string reason){try{action();}catch{count++;return;}throw new Exception(reason);}
+        CrossingChecks(Check);
         var job=SearchTests.FlatJob();
         job.Options.Checkpoints=new[]{new SearchCheckpoint{X=5,Y=1,Radius=1},new SearchCheckpoint{X=-3,Y=1,Radius=1},new SearchCheckpoint{X=10,Y=1,Radius=1}};
         var route=new CheckpointRoute(job.Options);
+        var saved = job.Options.Copy();
+        saved.ForbiddenZones = new[] { ForbiddenZone.Between(new MotionVector(-10,-5), new MotionVector(8,0)) };
+        string identity = CheckpointLayout.Identity(new TasStartSetup { Course=4 }, "World");
+        var layout = CheckpointLayout.Capture(identity, saved);
+        string file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".tasmap");
+        try
+        {
+            SearchFiles.Write(file, layout);
+            saved.Checkpoints[0].X = 77;
+            var activeOptions = new SearchOptions { Seconds=89, StartFrame=156 };
+            var loaded = CheckpointLayout.Read(file).Apply(identity, activeOptions);
+            Check(loaded.Checkpoints.Length == 3 && loaded.Checkpoints[0].X == 5 && loaded.Checkpoints[1].X == -3 &&
+                loaded.GoalSet && loaded.GoalX == 10 && loaded.GoalRadius == 1, "Save and restore ordered, independent checkpoints and finish.");
+            Check(loaded.StartFrame == 156 && loaded.Seconds == 89 && loaded.ForbiddenZones.SequenceEqual(saved.ForbiddenZones),
+                "Restore forbidden zones but keep the author's current settings.");
+            Reject(()=>layout.Apply("another course", activeOptions),"Course mismatch must leave the active map alone.");
+            var custom = new TasStartSetup { CustomMapId="map", CustomMapHash="a" };
+            var original = CheckpointLayout.Identity(custom, "World");
+            custom.CustomMapHash="b";
+            Check(original!=CheckpointLayout.Identity(custom, "World"),"Custom-map layouts belong to a specific map revision.");
+            layout.Points[0].Radius = float.NaN;
+            Reject(()=>layout.Apply(identity, activeOptions),"Reject invalid coordinates before changing a map.");
+            File.WriteAllText(file,"{}");
+            Reject(()=>CheckpointLayout.Read(file),"Missing checkpoint map fields.");
+        }
+        finally { if (File.Exists(file)) File.Delete(file); }
+
+        foreach (bool right in new[] { true, false })
+        {
+            int side = right ? 1 : -1;
+            var startSample = new RouteSample { Right=!right, X=0, Y=50, Position=new MotionVector(30,0) };
+            var turn = new RouteSample { Right=right, X=side*162, Y=29, BodyX=0, Position=new MotionVector(35,0) };
+            var jump = new RouteSample { Right=!right, Recent=true, Y=805, Position=new MotionVector(36,21) };
+            var movie = new Movie { MapStart=startSample };
+            foreach(var sample in new[]{turn,turn,jump,jump,startSample,turn,jump})
+                movie.Frames.Add(new MovieFrame { FixedTicks=1, MapSample=sample });
+            var recorded = RouteTimeline.Recorded(movie.CopyForEdit(),7);
+            Check(recorded.Path.Length==8 && recorded.Path[0].X==30 && recorded.Path[3].Y==21, "History includes start and final frame positions.");
+            Check(recorded.Markers.Select(m=>m.Cursor).SequenceEqual(new[]{1,3,6,7}) &&
+                recorded.Markers.Count(m=>m.Wallclip)==2, "Two wallclip takeoffs in either direction and no duplicates on held jump.");
+            var missed = new RouteMarkers(startSample);
+            missed.Observe(1,turn,1); missed.Observe(6,jump,3);
+            Check(missed.Finish().Length==1 && !missed.Finish()[0].Wallclip,"A later unrelated jump does not mark a missed turn.");
+            var used = new RouteMarkers(startSample);
+            turn.Air=1; used.Observe(1,turn,1); used.Observe(2,jump,1);
+            Check(used.Finish().Length==1 && !used.Finish()[0].Wallclip,"Air jump consumption excludes a clip.");
+            Timeline.Replace(movie,1,1,new FrameInput { X=1 });
+            Check(!movie.Frames[1].MapSample.HasValue && movie.Frames[0].MapSample.HasValue,"Discard stale positions when editing the path.");
+        }
+        var detailed = SearchRoutes.Preview(new MotionVector[1001],0,123,1000,false,inputs:new FrameInput[1000]);
+        Check(detailed.Path.Length==1001,"Long partial routes retain frame-accurate timeline data.");
         Check(route.Advance(0,new MotionVector(10,1))==0,"Touching the finish first does not skip earlier checkpoints.");
         Check(route.Advance(0,new MotionVector(5,1))==1,"First checkpoint advances the trajectory.");
         Check(route.Advance(1,new MotionVector(10,1))==1,"Later checkpoints remain locked until their predecessor is visited.");
@@ -83,5 +136,87 @@ internal static class CheckpointTests
         Check(blockedBeam.Inputs.Length == 0 && blockedBeam.ImprovementBaselineFrames == 0,
             "Beam and Improve Run both reject a forbidden crossing in the seed.");
         Console.WriteLine("Checkpoint route checks passed: "+count);
+    }
+
+    // Predictable ten-unit movement lets this test isolate the first seed
+    // batch from the usual randomized search and its wall-clock budget.
+    private sealed class Grid : ISearchSimulation
+    {
+        public SearchState State { get; private set; }
+        public Grid(SearchJob job) { Restore(job.Start); }
+        public void Restore(SearchState state) => State = state.Copy();
+        public bool Step(FrameInput input, SearchAbilities allowed, out string reason)
+        {
+            State.Player.Position += new MotionVector(input.X * 10, input.Y * 10);
+            State.Previous = input;
+            reason = null;
+            return true;
+        }
+    }
+
+    private static void CrossingChecks(Action<bool,string> check)
+    {
+        RouteCrossings Scan(params (int X, int Y)[] points) =>
+            RouteCrossings.Find(points.Select(p => new MotionVector(p.X,p.Y)).ToArray());
+        check(Scan((0,0),(2,2),(0,2),(2,0)).Count == 1, "Detect a crossing between sampled frames.");
+        check(Scan((0,0),(2,0),(3,1),(1,1),(1,0),(1,0),(1,-1)).Count == 1,
+            "A crossing at a repeated PU sample counts once.");
+        check(Scan((0,0),(2,0),(3,1),(1,1),(1,0),(0,1)).Count == 0 &&
+            Scan((0,0),(1,0),(1,0),(0,0),(2,0)).Count == 0 &&
+            Scan((0,0),(2,0),(3,1),(1,0)).Count == 0, "Touches, reversals and endpoint landings are not crossings.");
+        var job = SearchTests.FlatJob(144);
+        job.ImproveRoute = true;
+        job.Start.Player.Position = default;
+        var finish = new SearchCheckpoint { X=10, Y=-20, Radius=1 };
+        job.Options.Checkpoints = new[] { finish };
+        var right = new FrameInput { X=1 };
+        var down = new FrameInput { Y=-1 };
+        job.SeedInputs = new[] { right, right, new FrameInput { Y=1 }, new FrameInput { X=-1 }, down, down, down };
+        string original = SearchFiles.Hash(job.SeedInputs);
+        var hash = SearchFiles.Hash(job.Options);
+        SearchResult SeedPass() => CheckpointSearch.Run(job, () => false, null, j => new Grid(j),
+            (search, cancel, progress, factory) => {
+                bool done = false;
+                return new SectionSearch().Run(search, () => done, _ => done = true, factory);
+            });
+        var off = SeedPass();
+        check(off.BestFrames == 7 && off.Evaluated == 1 && off.SelectedCrossings == null, "Default seed pass is unchanged.");
+        job.AvoidCrossings = true;
+        var on = SeedPass();
+        check(on.SelectedCrossings == 1 && on.ResultCrossings == 0 && on.CrossingEdits > 0 &&
+            on.Evaluated == 1 + on.CrossingEdits && on.Inputs.SequenceEqual(new[]{right,down,down}),
+            "Resimulated shortcuts can remove a real loop and shorten the selected run.");
+        check(on.ImprovementBaselineFrames == 7 && on.Routes.Any(r => r.SelectedSeed && r.Inputs.SequenceEqual(job.SeedInputs)) &&
+            SearchFiles.Hash(job.SeedInputs) == original && SearchFiles.Hash(job.Options) == hash,
+            "The original selection and verification options survive shortcut search.");
+        check(SeedPass().Inputs.SequenceEqual(on.Inputs), "The same input and budget give the same shortcut batch.");
+        var straight = new[] { right, default, default, default, default, down, down };
+        SearchResult Tied() => CheckpointSearch.Run(job, () => false, null, j => new Grid(j),
+            (search, cancel, progress, factory) => {
+                search.Routes.Offer(1,0,straight.Length,straight.Length,default,() => straight);
+                return off.Copy();
+            });
+        check(Tied().Inputs.SequenceEqual(off.Inputs), "A cleaner tie cannot replace the original selection.");
+        job.SeedInputs = new FrameInput[1].Concat(off.Inputs).ToArray();
+        var tie = Tied();
+        check(tie.Inputs.SequenceEqual(straight) && tie.ResultCrossings == 0 && tie.Routes[0].Winner &&
+            tie.Routes[0].Path.SequenceEqual(tie.Path) && tie.Routes.Any(r => !r.Winner && r.Inputs.SequenceEqual(off.Inputs)),
+            "Among equal faster finishes, prefer the non-crossing route and preserve the other preview.");
+        job.SeedInputs = off.Inputs;
+        job.Options.Checkpoints = new[] { new SearchCheckpoint { X=20, Y=10, Radius=1 }, finish };
+        var required = SeedPass();
+        check(required.SelectedCrossings == 1 && required.ResultCrossings == 1 && required.Inputs.SequenceEqual(job.SeedInputs),
+            "A necessary loop wins over cuts that omit a checkpoint.");
+        var steers = RouteCrossings.Find(off.Path).Shortcuts(off.Inputs,default,144,off.Path,new CheckpointRoute(job.Options));
+        check(steers.Any(s => s.Length == off.Inputs.Length && !s.SequenceEqual(off.Inputs) &&
+            s.Select(i => i.Y).SequenceEqual(off.Inputs.Select(i => i.Y))), "Keep checkpoint loops intact while testing steering.");
+        job.AvoidCrossings = false;
+        check(SeedPass().Evaluated == 1, "Turning the option back off discards all shortcut seeds.");
+        var edges = (FrameInput[])job.SeedInputs.Clone();
+        edges[4].Held = Buttons.Jump;
+        edges[5].ExactEdges = true; edges[5].Release = Buttons.Jump;
+        var cuts = RouteCrossings.Find(off.Path).Shortcuts(edges,default,144,off.Path,
+            new CheckpointRoute(new SearchOptions { Checkpoints = new[]{finish} }));
+        check(!cuts[0][1].Released(Buttons.Jump,cuts[0][0]) && edges[5].ExactEdges, "Recompute edges at the shortcut join.");
     }
 }

@@ -32,6 +32,8 @@ internal static class EngineFixture
         simulation.ConfigureStudioFrames(reference.Fps, reference.StartPhase, Input(reference.Previous, default),
             time.GetProperty("nativeTime").GetDouble(), time.GetProperty("nativeFixedTime").GetDouble(),
             time.GetProperty("captureTicks").GetInt64(), reference.AdvanceMode == "continuous");
+        if (reference.StartFrame > 0 && time.TryGetProperty("timeScale", out var scale))
+            simulation.ConfigureStudioObservedScale(scale.GetSingle());
         if(start.RootElement.TryGetProperty("interpolationValid",out var interpolate)) simulation.ConfigureStudioInterpolation(interpolate.GetBoolean());
         simulation.ConfigureStudioMoverContinuations(start.RootElement);
         simulation.ConfigureStudioMoverSleep(start.RootElement);

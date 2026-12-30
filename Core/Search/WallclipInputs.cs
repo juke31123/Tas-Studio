@@ -131,6 +131,104 @@ namespace Igtap.Tas.Core.Search
                 yield return TurnAndJump(-side, y, lead, 1, jumpHold, framesRemaining);
         }
 
+        internal enum ClimbEntry { Aligned, TurningIn, JumpBuffered }
+
+        // A near-stationary ascent with the player's back to the wall. The game
+        // checks the current facing before applying the next horizontal input.
+        // Reverse on the jump PU itself, then coast with the stick centered.
+        public static IEnumerable<FrameInput[]> Climb(int side, float y, bool heldJump, int fps,
+            double phase, float scale, float speed, float jumpForce, float gravity, int limit,
+            ClimbEntry entry, float targetRise, bool approaching = false)
+        {
+            double span = FrameTiming.PuSeconds * fps / scale;
+            // If several PUs share a frame there may be no intervening input
+            // slot. Leave those schedules to the existing short-turn trials.
+            if (limit < 3 || !(span >= 1 && span <= 16) || !(gravity > 0) || !(jumpForce > 0)) yield break;
+
+            // Zero-based movie frame containing the kth PU. Inputs are read
+            // after physics, so the last chance to steer a PU is one row earlier.
+            int Pu(int k) => (int)Math.Ceiling((k * FrameTiming.PuSeconds - phase) * fps / scale - 1e-9) - 1;
+            int first = Pu(1) == 0 ? 2 : 1;
+            int tail = 2 * (int)Math.Ceiling(span) + 1;
+            // Movement cuts a held normal jump below 580. Turning at the cut
+            // gives a low vertical speed for the next PU's front ground ray.
+            int Cut(float vy) => (int)Math.Floor((vy - 580f) / gravity) + 1;
+            int Late(float vy) => Math.Max(1, (int)Math.Floor((vy - 200f) / gravity));
+
+            FrameInput[] Build(int turnPu, int launchPu, int returnPu, int coastPus = 0)
+            {
+                int turn = turnPu > 0 ? Pu(turnPu) - 1 : -1;
+                int release = turnPu > 1 ? Math.Max(0, Pu(turnPu - 1) - 1) : 0;
+                int launch = launchPu > 0 ? Pu(launchPu) : -1;
+                int back = Pu(returnPu) - 1;
+                int press = Pu(returnPu + 1) - 1;
+                if (back <= launch || press <= back || press + 1 >= limit) return null;
+                int center = press + tail + 1;
+                int end = coastPus == 0 ? center : Math.Max(center, Pu(returnPu + 1 + coastPus) + 1);
+                var rows = new FrameInput[Math.Min(limit, end)];
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    // Enter for one PU. Press Jump after turning in, and steer
+                    // away for exactly the PU that consumes that jump.
+                    bool entering = i >= turn && i < launch - 1;
+                    bool returning = i >= back && i < center;
+                    float x = i == launch - 1 ? -side : (entering || returning ? side : 0);
+                    bool jump = i >= press || i < back &&
+                        (turnPu == 0 ? heldJump : i > turn || heldJump && i < release);
+                    rows[i] = new FrameInput { X = x, Y = y, Held = jump ? Buttons.Jump : Buttons.None };
+                }
+                return rows;
+            }
+
+            // Cut one PU before turning in so the apex acceleration helps
+            // reverse direction. A buffered first jump needs only the exit.
+            bool pendingJump = entry == ClimbEntry.JumpBuffered;
+            int ready = entry == ClimbEntry.TurningIn && !heldJump ? 1 : first;
+            int turnIn = pendingJump ? 0 : Math.Max(ready, 1 + (int)Math.Ceiling((speed - 200f) / gravity));
+            int takeoff = turnIn + 1;
+            int earliest = Math.Max(1, Cut(jumpForce));
+            int latest = Late(jumpForce);
+
+            // For a high target, split the climb roughly evenly. Each jump's
+            // early PUs contribute more height than its late PUs. Include the
+            // game's 5-unit takeoff lift, then let real physics test the guess.
+            float Rise(int n) => 5f + FrameTiming.NativePuSeconds * n * (jumpForce - gravity * (n - 1) * .5f);
+            if (approaching)
+            {
+                // Account for upward travel before the turn. Otherwise the
+                // second jump is scheduled as though the climb starts here.
+                int coast = Math.Max(0, turnIn - 2);
+                targetRise -= FrameTiming.NativePuSeconds * coast * (speed - gravity * (coast + 1) * .5f);
+            }
+            if (speed < 580 && targetRise > Rise(latest) && targetRise <= 2 * Rise(latest) + Rise(1))
+            {
+                int split = earliest;
+                while (split < latest && 2 * Rise(split) < targetRise) split++;
+                if (Build(turnIn, takeoff, takeoff + split, split + 2) is FrameInput[] balanced) yield return balanced;
+            }
+            if (approaching) yield break;
+
+            // Also handle a search resumed partway up the wall, e.g. when a
+            // checkpoint ends the first half of the linked sequence.
+            if (!pendingJump && heldJump && speed > 200)
+            {
+                // Try an early cut, the observed three-PU delay for extra
+                // height, and a late return just before the apex.
+                int early = Math.Max(first, Cut(speed));
+                int middle = Math.Max(first, Cut(speed) + 3);
+                int late = Math.Max(first, Late(speed));
+                if (Build(0, 0, middle) is FrameInput[] coast) yield return coast;
+                if (early != middle && Build(0, 0, early) is FrameInput[] fast) yield return fast;
+                if (late > middle && Build(0, 0, late) is FrameInput[] high) yield return high;
+                if (speed >= 580f) yield break;
+            }
+
+            int preferred = earliest + 3;
+            if (Build(turnIn, takeoff, takeoff + preferred) is FrameInput[] linked) yield return linked;
+            if (Build(turnIn, takeoff, takeoff + earliest) is FrameInput[] shorter) yield return shorter;
+            if (latest > preferred && Build(turnIn, takeoff, takeoff + latest) is FrameInput[] taller) yield return taller;
+        }
+
         public static IEnumerable<FrameInput[]> Reclip(int side, float y, bool heldJump, int fps,
             double phase, float scale, int escapePus, int cutPus, int apexPus, int limit, bool facingAway = false)
         {

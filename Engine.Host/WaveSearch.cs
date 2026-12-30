@@ -28,12 +28,15 @@ internal static class WaveSearch
             !i.reset && i.pause == 0 && i.pauseTick == 0 && i.pauseFrame == 0 && i.dashJump == 0 && i.springDash == 0 &&
             !i.lockX.HasValue && !i.lockY.HasValue && !i.turnX.HasValue && !i.turnY.HasValue;
         var seeds = new List<List<InputTick>>();
-        var seed = job.SeedInputs.Take(options.FrameLimit).ToArray();
-        if (seed.Length > 0 && seed.All(i => (i.Held & ~(Buttons.Jump | Buttons.Dash)) == 0))
+        void AddSeed(FrameInput[] seed)
         {
+            if (seed.Length == 0 || seed.Any(i => (i.Held & ~(Buttons.Jump | Buttons.Dash)) != 0)) return;
             var ticks = seed.Select(i => new InputTick { x = i.X, y = i.Y, held = i.Down(Buttons.Jump), dash = i.Down(Buttons.Dash) }).ToList();
             if (ticks.All(Allowed)) seeds.Add(ticks);
         }
+        AddSeed(job.SeedInputs.Take(options.FrameLimit).ToArray());
+        if (job.CrossingSeeds != null)
+            foreach (var shortcut in job.CrossingSeeds) AddSeed(shortcut);
         string caps = "NONE";
         if (job.WallJumpUnlocked && (options.Abilities & SearchAbilities.WallJump) != 0) caps = "WJ";
         if ((options.Abilities & SearchAbilities.Dash) != 0) caps = (caps == "NONE" ? "" : caps + "_") + "DS";

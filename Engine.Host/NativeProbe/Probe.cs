@@ -527,6 +527,92 @@ public sealed class EngineProbe : MonoBehaviour
         }
     }
 
+    int cursorSearchPass;
+    object pausedPlayer;
+    void CheckCursorSearch()
+    {
+        int start = reference.Frames.Count - cursorSearchPass;
+        if (stage == 1)
+        {
+            stage = 31;
+            Queue(() =>
+            {
+                var adapter = Get("Adapter");
+                pausedPlayer = adapter.GetType().GetProperty("Player", Flags).GetValue(adapter);
+                var at = (MotionVector)adapter.GetType().GetMethod("SearchWorldPosition", Flags).Invoke(adapter, null);
+                Search.GetType().GetProperty("EngineWorkerPath",Flags).SetValue(Search, File.ReadAllText(Path.Combine(Root,"cursor-search.txt")).Trim());
+                Search.GetType().GetField("_portableHost",Flags).SetValue(Search,null);
+                var source = (Movie)Get("Movie");
+                source.Name = "engine-probe-cursor-" + Guid.NewGuid().ToString("N");
+                searchSourceHash = SearchFiles.Hash(source);
+                SearchCall("Start", new SearchOptions { StartFrame = start, Mode = "chain", Chain = "R:4-4",
+                    GoalSet = true, GoalX = at.X, GoalY = at.Y, GoalRadius = 80, Horizon = 8, Seconds = 20, Workers = 1 });
+                if (start == Cursor && !Frozen) throw new Exception("Search changed the paused state.");
+            });
+        }
+        else if (stage == 31 && !(bool)SearchGet("Busy"))
+        {
+            var folder = (string)Search.GetType().GetField("_directory",Flags).GetValue(Search);
+            File.AppendAllText(Path.Combine(Root,"search-smoke-jobs.txt"),folder+"\n");
+            var result = (SearchResult)SearchGet("Result");
+            if (result.Inputs.Length != 4) throw new Exception("Cursor search failed: " + result.Message);
+            var adapter = Get("Adapter");
+            if (cursorSearchPass == 0 && !ReferenceEquals(pausedPlayer, adapter.GetType().GetProperty("Player", Flags).GetValue(adapter)))
+                throw new Exception("Search reloaded the live player.");
+            var captured = SimulationTrace.Read(Path.Combine(folder,"engine","native.trace.json"));
+            if (Cursor != start || !Frozen || Mode != "Recording" || captured.StartFrame != start || captured.Inputs.Count != 0 ||
+                captured.Samples.Count != 1 || SearchFiles.Hash((Movie)Get("Movie")) != searchSourceHash)
+                throw new Exception("Search did not preserve the source movie and selected cursor.");
+            Log("Snapshot at frame " + start + " started a search without prefix inputs.");
+            stage = 32;
+            Queue(() => SearchCall("Verify"));
+        }
+        else if (stage == 32 && !(bool)SearchGet("Busy"))
+        {
+            if (!(bool)SearchGet("CanAccept") || Cursor != start + 4)
+                throw new Exception("Native cursor candidate failed: " + ((SearchResult)SearchGet("Result")).Message);
+            Log("Verified four new inputs in game from frame " + start + ".");
+            cursorSearchPass++;
+            stage = 33;
+            Queue(() => SearchCall("DiscardPreview"));
+        }
+        else if (stage == 33 && Frozen && Mode == "Recording" && Cursor == reference.Frames.Count) stage = 1;
+    }
+
+    // Replay a saved solution as an ordinary movie. Observe the same end-of-frame
+    // boundary as Path finder, before a pause can synchronise Unity transforms.
+    readonly List<object> candidateFrames = new List<object>();
+    void PrepareCandidate(MovieStore store, string name)
+    {
+        var job = SearchFiles.Read<SearchJob>(Path.Combine(Root, "job.json"));
+        var result = SearchFiles.Read<SearchResult>(Path.Combine(Root, "result.json"));
+        job.Validate();
+        int start = job.Options.StartFrame;
+        if (result.JobId != job.Id || result.MovieHash != job.MovieHash || result.Inputs.Length == 0 ||
+            start > reference.Frames.Count || SearchFiles.PrefixHash(reference, start) != job.PrefixHash)
+            throw new InvalidDataException("Candidate and reference TAS do not match.");
+        reference.Frames.RemoveRange(start, reference.Frames.Count - start);
+        foreach (var input in result.Inputs) reference.Frames.Add(new MovieFrame { Input = input });
+        reference.Name = name;
+        store.Save(name, reference);
+        object adapter = Get("Adapter");
+        var probe = adapter.GetType().GetMethod("Probe", Flags);
+        var position = adapter.GetType().GetMethod("SearchWorldPosition", Flags);
+        var resources = adapter.GetType().GetMethod("SearchResources", Flags);
+        var buffer = new ContactPoint2D[64];
+        Action observe = () => {
+            if (Cursor < start) return;
+            var player = (Movement)adapter.GetType().GetProperty("Player", Flags).GetValue(adapter);
+            int count = player.GetComponent<Rigidbody2D>().GetContacts(buffer);
+            var contacts = buffer.Take(count).Select(c => new { Name=c.collider?.name,
+                X=c.point.x, Y=c.point.y, NX=c.normal.x, NY=c.normal.y,
+                c.normalImpulse, c.tangentImpulse, c.separation }).ToArray();
+            candidateFrames.Add(new { Cursor, At = position.Invoke(adapter, null), Player = probe.Invoke(adapter, null),
+                Resources = resources.Invoke(adapter, new object[] { job.Options.DisabledUpgrades }), Contacts=contacts });
+        };
+        session.GetType().GetEvent("FrameCompleted", Flags).GetAddMethod(true).Invoke(session, new object[] { observe });
+    }
+
     void UpdateNativeReplay()
     {
         bool continueEditing = File.Exists(Path.Combine(Root, "continue-editing.txt"));
@@ -537,7 +623,8 @@ public sealed class EngineProbe : MonoBehaviour
             {
                 string name = "engine-probe-replay-" + Guid.NewGuid().ToString("N");
                 var store = (MovieStore)Get("Store");
-                File.Copy(Path.Combine(Root, "reference.tas.json"), store.PathFor(name));
+                if (File.Exists(Path.Combine(Root, "job.json"))) PrepareCandidate(store, name);
+                else File.Copy(Path.Combine(Root, "reference.tas.json"), store.PathFor(name));
                 Call("LoadNamed", name);
                 try
                 {
@@ -550,6 +637,12 @@ public sealed class EngineProbe : MonoBehaviour
                     stage = 3;
                 }
             });
+        }
+        else if (stage >= 31 || stage == 1 && continueEditing && Mode == "Recording" && Frozen &&
+            cursorSearchPass < 2 && File.Exists(Path.Combine(Root,"cursor-search.txt")))
+        {
+            if (Mode == "Desync") throw new Exception(Get("Status").ToString());
+            CheckCursorSearch();
         }
         else if (stage == 1 && continueEditing && Mode == "Recording" && Frozen)
         {
@@ -568,6 +661,8 @@ public sealed class EngineProbe : MonoBehaviour
         else if (stage == 1 && (Mode == "Complete" || Mode == "Desync" || !Active))
         {
             replayFinished = !continueEditing && Mode == "Complete" && Cursor == reference.Frames.Count;
+            if (replayFinished && File.Exists(Path.Combine(Root, "trace-timeline.txt")))
+                SearchFiles.Write(Path.Combine(Root, "timeline.json"), RouteTimeline.Recorded((Movie)Get("Movie"), Cursor));
             replayStatus = Get("Status").ToString();
             stage = 3;
             if (Active) Queue(() => Call("Stop"));
@@ -575,6 +670,7 @@ public sealed class EngineProbe : MonoBehaviour
         else if (stage == 3 && !Active)
         {
             bool savedProgressUnchanged = SaveHash() == saved;
+            if (candidateFrames.Count > 0) SearchFiles.Write(Path.Combine(Root, "candidate-frames.json"), candidateFrames);
             SearchFiles.Write(Path.Combine(Root, "native-replay.json"), new
             {
                 Passed = replayFinished && savedProgressUnchanged, Name = reference.Name, Frame = Cursor,

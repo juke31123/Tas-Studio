@@ -18,7 +18,9 @@ namespace Igtap.Tas.Runtime
         public static void Observe(IEnumerator routine, bool running)
         {
             if (!running) { Movers.Remove(routine); return; }
-            if (!SimulationCapture.CollectHistory) return;
+            // A search can start at any paused frame, even with preview off.
+            if (!SimulationCapture.CollectHistory && GamePatches.Session?.Active != true) return;
+            if (Movers.ContainsKey(routine)) return;
             PlatformMover Find(object value, int depth)
             {
                 if (value is PlatformMover mover) return mover;

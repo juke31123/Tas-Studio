@@ -8,6 +8,64 @@ namespace IGTAP.EngineSim
 {
     public sealed partial class PhysicsWorld
     {
+        private bool StudioReverseContacts(b2Contact[] contacts, int count) =>
+            ReverseCompositeContacts(_player.Body, contacts, count);
+
+        // A turn into a composite wall can hit the exposed face and one or
+        // two internal diagonals. Native captures solve this connected group
+        // in reverse island order. Either face can go first and affect lift.
+        private static bool ReverseCompositeContacts(b2Body player, b2Contact[] contacts, int count)
+        {
+            if (count == 2) return SharedWallEdge(player, contacts[0], contacts[1], .99f);
+            if (count != 3) return false;
+            // A deeper turn can reach a steeper second seam. Require the
+            // original near-parallel pair plus another shared edge in sequence.
+            return (SharedWallEdge(player, contacts[0], contacts[1], .99f) &&
+                    SharedWallEdge(player, contacts[1], contacts[2], .95f)) ||
+                   (SharedWallEdge(player, contacts[2], contacts[1], .99f) &&
+                    SharedWallEdge(player, contacts[1], contacts[0], .95f));
+        }
+
+        private static bool SharedWallEdge(b2Body player, b2Contact first, b2Contact second, float alignment)
+        {
+            static b2Fixture TerrainFace(b2Contact contact, out b2Fixture incident)
+            {
+                bool faceA = contact.GetManifold().type == b2ManifoldType.FaceA;
+                incident = faceA ? contact.GetFixtureB() : contact.GetFixtureA();
+                return faceA ? contact.GetFixtureA() : contact.GetFixtureB();
+            }
+
+            var left = TerrainFace(first, out var self);
+            if (self.GetBody() != player || left.GetBody().Type() != b2BodyType.Static ||
+                left.UserData is not ColliderState state || state.Collider is not CompositeCollider2D) return false;
+            var right = TerrainFace(second, out var other);
+            if (self != other || left.GetBody() != right.GetBody() || left.UserData != right.UserData ||
+                left.GetShape() is not b2PolygonShape a || right.GetShape() is not b2PolygonShape b) return false;
+
+            // Corners have independent constraints. Only consider nearly
+            // parallel faces, in the shared local coordinates of the terrain.
+            var face = first.GetManifold();
+            var otherFace = second.GetManifold();
+            if (b2Vec2.Dot(face.localNormal, otherFace.localNormal) < alignment) return false;
+            return IsSeam(a, b, face.localPoint) || IsSeam(b, a, otherFace.localPoint);
+        }
+
+        private static bool IsSeam(b2PolygonShape a, b2PolygonShape b, b2Vec2 midpoint)
+        {
+            for (int i = 0; i < a.m_count; i++)
+            {
+                var start = a.m_vertices[i];
+                var end = a.m_vertices[(i + 1) % a.m_count];
+                // Box2D stores the reference edge midpoint in localPoint.
+                // A shared edge must also exist in reverse in the other piece.
+                if (.5f * (start + end) != midpoint) continue;
+                for (int j = 0; j < b.m_count; j++)
+                    if (b.m_vertices[j] == end && b.m_vertices[(j + 1) % b.m_count] == start) return true;
+                return false;
+            }
+            return false;
+        }
+
         public void StudioImportPlayerTriggerContacts(JsonElement start)
         {
             if(!start.TryGetProperty("playerTriggerContacts",out var contacts))return;

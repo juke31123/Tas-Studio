@@ -32,6 +32,7 @@ namespace Igtap.Tas.Runtime
         private readonly FieldInfo _deadField = RequireField("isDead");
         private readonly InputAction[] _actions = new InputAction[7];
         private Rigidbody2D _body;
+        private FloatingOrigin _mapOrigin;
         private readonly StringBuilder _probeBuilder = new StringBuilder(2048);
         public Movement Player { get; private set; }
         public bool IsAlive => Player != null && Player.isActiveAndEnabled;
@@ -96,6 +97,7 @@ namespace Igtap.Tas.Runtime
             if (Player.gameObject.scene.handle != UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle) return false;
             _body = Player.GetComponent<Rigidbody2D>();
             if (_body == null) return false;
+            _mapOrigin = UnityEngine.Object.FindFirstObjectByType<FloatingOrigin>();
             for (int i = 0; i < ActionFields.Length; i++)
             {
                 _actions[i] = RequireField(ActionFields[i]).GetValue(Player) as InputAction;
@@ -163,7 +165,9 @@ namespace Igtap.Tas.Runtime
                 builder.Append(text).Append(';');
             }
             var position=_body.position; var render=p.transform.position;var velocity=_body.linearVelocity;var control=p.Velocity;
+            var mapPosition = _mapOrigin == null ? position : position - (Vector2)_mapOrigin.currentOrigin;
             return new StateProbe {
+                MapPosition = new MotionVector(mapPosition.x, mapPosition.y),
                 X = position.x, Y = position.y,
                 RenderX = render.x, RenderY = render.y,
                 BodyVelocityX = velocity.x, BodyVelocityY = velocity.y,
@@ -183,12 +187,21 @@ namespace Igtap.Tas.Runtime
         public Core.Search.SearchUnlocks SearchUnlocks() => SearchAbilityState.Unlocks(Player);
         public void CaptureSearch(TasSession session, Core.Search.SearchJob job) => SearchExport.Capture(session, job);
         public Core.Search.SearchBody[] CaptureSearchMap(TasSession session){var job=new Core.Search.SearchJob{Fps=session.Movie.FrameRate,Options=session.PathFinder.Options.Copy()};SearchExport.Capture(session,job,true);return job.Geometry;}
-        private bool _enginePreviousHistory;
-        public void BeginEngineCapture() { _enginePreviousHistory=SimulationCapture.CollectHistory; SimulationCoroutineCapture.Clear(); SimulationCapture.BeginHistory(); SimulationCapture.CollectHistory=true; }
-        public void ExportEngineBootstrap(TasSession session,string directory) => SimulationCapture.Export(session,directory);
-        public Core.Simulation.SimulationSample CaptureEngineFrame(TasSession session,int frame,int pus) => SimulationCapture.Sample(session,frame,pus,"frame-end");
-        public void CaptureEngineSummary(TasSession session,Core.Search.SearchJob job) => SearchExport.CaptureEngineSummary(session,job);
-        public void EndEngineCapture() => SimulationCapture.CollectHistory=_enginePreviousHistory;
+        public void CaptureEngineStart(TasSession session, Core.Search.SearchJob job, string directory)
+        {
+            SearchExport.CaptureEngineSummary(session, job);
+            if (session.PreviewTimeScale <= 0 || Player.GamePaused || Player.pauseMenu?.menuOpen == true)
+                throw new InvalidOperationException("Choose a gameplay frame outside hitstop or the game pause menu. Keep the TAS paused.");
+            var snapshot = SimulationCapture.CaptureForWorker(session);
+            job.Start.Previous = snapshot.Trace.Previous;
+            Core.Search.EngineSearchSpec.ValidateStart(job, snapshot.Trace);
+            using (session.Profiler.Measure(Core.ProfileSection.CaptureWrite)) snapshot.Write(directory);
+            job.Engine = new Core.Search.EngineSearchSpec {
+                TraceHash = Core.Simulation.SimulationTraceComparer.FileHash(System.IO.Path.Combine(directory, "native.trace.json")),
+                StartHash = Core.Simulation.SimulationTraceComparer.FileHash(System.IO.Path.Combine(directory, "start.json")),
+                WorldHash = snapshot.Trace.WorldHash, AnimationHash = snapshot.Trace.AnimationHash
+            };
+        }
         private static string Number(float value) => Math.Round(value, 3).ToString("R", CultureInfo.InvariantCulture);
         internal static string Hash(byte[] bytes)
         {

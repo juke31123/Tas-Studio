@@ -296,12 +296,6 @@ namespace Igtap.Tas.Runtime
             Release(); Movie = original; _seek = frame; _seekBranch = false; _searchSeek = true;
             Begin(true, replay.Start, replay.Notice); Status = "Preparing Path finder start at frame " + frame + "." + _replayNotice;
         }
-        internal void ContinueSearchPreparation(int frame)
-        {
-            if(!Active || !Frozen || Cursor!=0 || frame<1 || frame>Movie.Frames.Count) throw new InvalidOperationException("The engine prefix must resume from the prepared TAS start.");
-            _playing=true; Mode=SessionMode.Playback; _seek=frame; _searchSeek=true;
-            _resumeSingle=false; _resumeAtEnd=true; Status="Capturing the native prefix to frame " + frame + ".";
-        }
         internal void PlaySearchCandidate(Movie candidate, bool verify)
         {
             if (!Active || !Frozen || HasPendingEdits || verify && SearchPreview)
@@ -559,6 +553,7 @@ namespace Igtap.Tas.Runtime
                                 if (!VerifyWorld(Movie.StartWorld, startWorld, "Starting world")) return;
                             }
                             else { Movie.StartState = start; Movie.StartPuPhase = PuPhase; Movie.StartWorld = startWorld; }
+                            if (start != null) Movie.MapStart = Core.Search.RouteSample.From(start);
                             Checkpoints.Remember(0, startWorld);
                             if (!_playing) _recordingTrace = _bootstrapTrace.ToArray();
                             WriteBootstrapReport();
@@ -610,6 +605,7 @@ namespace Igtap.Tas.Runtime
                             else Movie.Frames.Add(recorded);
                             Dirty = true;
                         }
+                        if (state != null) Movie.Frames[Cursor].MapSample = Core.Search.RouteSample.From(state);
                         Cursor++;
                         PathFinder?.ObserveFrame();
                         FrameCompleted?.Invoke();

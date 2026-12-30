@@ -122,6 +122,9 @@ namespace Igtap.Tas.Core.Search
             else
             {
                 first = random.Next(length);
+                bool nearCrossing = job.ImproveRoute && job.AvoidCrossings &&
+                    (route.Crossings ??= RouteCrossings.Find(route.Path)).Count > 0 && random.Next(2) == 0;
+                if (nearCrossing) first = route.Crossings.NearbyFrame(random, job.Fps, length);
                 int span = Math.Min(length - first, 1 << random.Next(0, 7));
                 switch (serial % 6)
                 {
@@ -167,7 +170,7 @@ namespace Igtap.Tas.Core.Search
                         rows[first + extra] = RebaseInput(rows[first + extra], first == 0 ? job.Start.Previous : route.Inputs[first - 1], rows[first + extra - 1]);
                         break;
                     case 4:
-                        int join = random.Next(1, Math.Max(2, length));
+                        int join = nearCrossing ? Math.Max(1, first) : random.Next(1, Math.Max(2, length));
                         if (join >= length) return null;
                         var shortcut = archive.Shortcut(route.Path[join], join, random,archive.CheckpointAt(route.Path,join));
                         if (shortcut == null) return null;

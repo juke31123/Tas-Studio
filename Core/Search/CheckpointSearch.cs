@@ -14,6 +14,7 @@ namespace Igtap.Tas.Core.Search
             public SearchState State;
             public FrameInput[] Inputs;
             public MotionVector[] Path;
+            public RouteMarker[] Markers;
             public double Rank, Lookahead;
             public string BlockedBy;
         }
@@ -23,6 +24,7 @@ namespace Igtap.Tas.Core.Search
         {
             job.Validate();
             job.WallclipTime = null;
+            job.CrossingSeeds = null;
             var route = new CheckpointRoute(job.Options);
             factory ??= j => new StaticPlatformSimulation(j);
             bool Cancel() => cancel?.Invoke() == true;
@@ -37,11 +39,17 @@ namespace Igtap.Tas.Core.Search
             job.Guide = GeometryGuide.Create(job, route);
             job.Routes = new SearchRoutes(route.Count);
             Arrival baseline = null;
+            RouteCrossings crossings = null;
             if (job.ImproveRoute && !cancel())
             {
                 var simulation = factory(job);
                 baseline = Replay(simulation, route, Start(simulation, route), job.SeedInputs,
                     job.Options.Abilities, cancel, job.SeedInputs.Length, null, false, stopAtFinish: true);
+                if (job.AvoidCrossings && !cancel())
+                {
+                    crossings = RouteCrossings.Find(baseline.Path);
+                    job.CrossingSeeds = crossings.Shortcuts(baseline.Inputs, job.Start.Previous, job.Fps, baseline.Path, route);
+                }
             }
             if (job.Options.UseWallclipTime)
             {
@@ -49,6 +57,13 @@ namespace Igtap.Tas.Core.Search
                 job.WallclipTime = new WallclipTimeBudget(() => timer.Elapsed.TotalSeconds, job.Options.Seconds, route.Count);
             }
             var result = algorithm(job, cancel, progress, factory);
+            if (crossings != null)
+            {
+                result.SelectedCrossings = crossings.Count;
+                result.CrossingEdits = job.CrossingSeeds.Count;
+                result.CrossingScanLimited = crossings.Limited;
+                job.CrossingSeeds = null;
+            }
             bool completeBaseline = baseline != null && route.Finished(baseline.State) && baseline.Inputs.Length > 0;
             result.ImprovementBaselineFrames = completeBaseline ? baseline.Inputs.Length : 0;
             bool kept = completeBaseline &&
@@ -228,26 +243,65 @@ namespace Igtap.Tas.Core.Search
         {
             var previews = new List<SearchRoutePreview>();
             var candidates = runs.Snapshot();
-            if (candidates.Length > 0 && !cancel())
+            // Collect motion events only on the final replay of displayed routes,
+            // outside worker expansion and checkpoint scoring.
+            RouteMarker[] winnerMarkers = Array.Empty<RouteMarker>();
+            if ((candidates.Length > 0 || result.Inputs.Length > 0 || retained?.Inputs.Length > 0) && !cancel())
             {
                 var simulation = factory(job);
                 var start = Start(simulation, route);
+                if (result.Inputs.Length > 0)
+                    winnerMarkers = Replay(simulation, route, start, result.Inputs, job.Options.Abilities, cancel,
+                        0, null, false, mark: true).Markers;
+                if (retained?.Inputs.Length > 0 && !retained.Inputs.SequenceEqual(result.Inputs))
+                    retained.Markers = Replay(simulation, route, start, retained.Inputs, job.Options.Abilities, cancel,
+                        0, null, false, mark: true).Markers;
                 foreach (var run in candidates)
                 {
                     if (cancel()) break;
                     if (result.Inputs.Length > 0 && run.Inputs.SequenceEqual(result.Inputs)) continue;
-                    var end = Replay(simulation, route, start, run.Inputs, job.Options.Abilities, cancel, run.Rank, run.BlockedBy, false);
-                    previews.Add(Preview(route, end.Path, end.Inputs, end.BlockedBy));
+                    var end = Replay(simulation, route, start, run.Inputs, job.Options.Abilities, cancel, run.Rank, run.BlockedBy, false, mark: true);
+                    var preview = Preview(route, end.Path, end.Inputs, end.BlockedBy);
+                    preview.Markers = end.Markers;
+                    previews.Add(preview);
                 }
             }
             SearchRoutePreview seed = null;
             if (retained?.Inputs.Length > 0 && !retained.Inputs.SequenceEqual(result.Inputs))
             {
                 var previous = Preview(route, retained.Path, retained.Inputs, retained.BlockedBy);
+                previous.Markers = retained.Markers ?? Array.Empty<RouteMarker>();
                 if (preserveSeed) { previous.SelectedSeed = true; seed = previous; }
                 else if (!previews.Any(p => p.Inputs.SequenceEqual(retained.Inputs))) previews.Add(previous);
             }
-            return SearchRoutes.Previews(result, route, previews, seed);
+            if (result.SelectedCrossings.HasValue && result.Inputs.Length > 0 && !cancel())
+            {
+                // Use the full replay paths, before map thumbnails are sampled.
+                // Never replace a completed selection for a cosmetic tie.
+                var best = RouteCrossings.Find(result.Path);
+                if (result.ImprovementBaselineFrames == 0 || result.BestFrames < result.ImprovementBaselineFrames)
+                {
+                    for (int i = 0; i < previews.Count && best.Count > 0 && !best.Limited && !cancel(); i++)
+                    {
+                        var other = previews[i];
+                        if (other.Checkpoints != route.Count || other.Frames != result.BestFrames || other.BlockedBy != null) continue;
+                        if (route.Advance(route.Count-1, other.Path[other.Path.Length-1]) != route.Count) continue;
+                        var scan = RouteCrossings.Find(other.Path);
+                        if (scan.Limited || scan.Count >= best.Count) continue;
+                        previews[i] = SearchRoutes.Preview(result.Path, route.Count, 0, result.BestFrames, false, inputs: result.Inputs);
+                        previews[i].Markers = winnerMarkers;
+                        result.Inputs = other.Inputs;
+                        result.Path = other.Path;
+                        winnerMarkers = other.Markers;
+                        best = scan;
+                    }
+                }
+                result.ResultCrossings = best.Count;
+                result.CrossingScanLimited |= best.Limited;
+            }
+            var routes = SearchRoutes.Previews(result, route, previews, seed);
+            if (routes.Length > 0 && routes[0].Winner) routes[0].Markers = winnerMarkers;
+            return routes;
         }
 
         private static SearchJob ConfigureStage(SearchJob job, CheckpointRoute route, int target, Arrival parent, int seconds, int seed, Func<bool> stop)
@@ -285,12 +339,14 @@ namespace Igtap.Tas.Core.Search
         }
 
         private static Arrival Replay(ISearchSimulation simulation, CheckpointRoute route, Arrival start,
-            FrameInput[] rows, SearchAbilities allowed, Func<bool> cancel, double rank, string blocked, bool stopAtNext, bool stopAtFinish = false)
+            FrameInput[] rows, SearchAbilities allowed, Func<bool> cancel, double rank, string blocked, bool stopAtNext, bool stopAtFinish = false, bool mark = false)
         {
             simulation.Restore(start.State);
             var path = new List<MotionVector>(start.Path);
             int progress = start.State.Checkpoint, used = 0;
             SearchState state = start.State;
+            var markers = mark ? new RouteMarkers(RouteSample.From(state)) : null;
+            long pus = state.Pus;
             foreach (var input in rows)
             {
                 if (cancel()) break;
@@ -299,12 +355,14 @@ namespace Igtap.Tas.Core.Search
                 reason = route.BlockedBy(path[path.Count - 1], simulation.State.Player.Position);
                 if (reason != null) { state = previous; blocked = reason; break; }
                 used++; state = simulation.State;
+                markers?.Observe(used, RouteSample.From(state), (int)(state.Pus - pus));
+                pus = state.Pus;
                 path.Add(state.Player.Position); progress = route.Advance(progress, state.Player.Position);
                 if (stopAtNext && progress > start.State.Checkpoint || stopAtFinish && progress == route.Count) break;
             }
             var end = state.Copy(); end.Checkpoint = progress;
             return new Arrival { State = end, Inputs = start.Inputs.Concat(rows.Take(used)).ToArray(), Path = path.ToArray(),
-                Rank = start.Inputs.Length + rank, BlockedBy = blocked };
+                Rank = start.Inputs.Length + rank, BlockedBy = blocked, Markers = markers?.Finish() };
         }
 
         private static SearchRoutePreview Preview(CheckpointRoute route, MotionVector[] path, FrameInput[] inputs, string blockedBy)

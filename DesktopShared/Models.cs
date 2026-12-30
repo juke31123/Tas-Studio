@@ -8,6 +8,8 @@ namespace Igtap.Tas.DesktopModel
     {
         public string Id = "", Action = "", Name = "", Speed = "1";
         public int Start, Count = 1, Course, Dashes = 1;
+        public int ImprovementSeconds;
+        public bool AvoidCrossings;
         public int Fps = 50;
         public int Column, Revision, Sequence;
         public bool CellHeld;
@@ -62,6 +64,10 @@ namespace Igtap.Tas.DesktopModel
         public SearchResult Result = new SearchResult();
         public bool Busy, CanStart, CanAccept, CanReplayRoute, Preview, ImprovingRoute, ReconstructingMap;
         public string RouteReplayStatus = "";
+        public int ImprovementSeconds = 30;
+        public bool AvoidCrossings;
+        public string LayoutDirectory = "", LayoutMap = "";
+        public RouteTimeline Recorded = RouteTimeline.Empty;
         public bool GpuSupported, GameCodeAvailable;
         public string GpuCompatibility = "";
         public SearchUnlocks? CurrentUnlocks, StartingUnlocks;

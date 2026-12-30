@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,6 +22,8 @@ namespace Igtap.Tas.UI
         private readonly bool _visible;
         private readonly Action<string, int> _improve;
         private readonly Action<SearchRoutePreview[], int> _selectRoute;
+        private readonly Action<string> _timerChanged;
+        private readonly Action<bool> _crossingsChanged;
         private readonly N.WindowProc _procedure;
         private N.WindowSizeState _windowSize;
         private readonly NativeTheme _theme = new NativeTheme();
@@ -37,6 +40,12 @@ namespace Igtap.Tas.UI
         private SearchCheckpoint[] _dragPoints;
         private SearchRoutePreview[] _routes = Array.Empty<SearchRoutePreview>();
         private int _selectedRoute = -1;
+        private RouteTimeline _recorded = RouteTimeline.Empty;
+        private SearchRoutePreview _selectedPreview;
+        private MotionVector[] _prediction = Array.Empty<MotionVector>();
+        private int _cursor, _join, _last, _first;
+        private bool _markers, _fitAfterLoad;
+        private string _notice = "";
         private string _dragSignature;
         private int _dragIndex=-1,_dragX,_dragY;
         private double _dragOffsetX,_dragOffsetY;
@@ -50,8 +59,20 @@ namespace Igtap.Tas.UI
         private N.Rect _map;
         internal IntPtr Handle=>_handle;
         public NativeCheckpointMap(StudioChannel channel,IntPtr owner,bool visible, Action<string, int> improve,
-            Action<SearchRoutePreview[], int> selectRoute = null)
-        { _channel=channel;_owner=owner;_visible=visible;_improve=improve;_selectRoute=selectRoute;_procedure=Procedure; }
+            Action<SearchRoutePreview[], int> selectRoute = null, Action<string> timerChanged = null, Action<bool> crossingsChanged = null)
+        { _channel=channel;_owner=owner;_visible=visible;_improve=improve;_selectRoute=selectRoute;_timerChanged=timerChanged;_crossingsChanged=crossingsChanged;_procedure=Procedure; }
+
+        internal void SetAvoidCrossings(bool enabled)
+        {
+            if (_handle != IntPtr.Zero && _controls.TryGetValue(34, out var toggle))
+                N.SendMessage(toggle, 0xF1, new IntPtr(enabled ? 1 : 0), IntPtr.Zero);
+        }
+
+        internal void SetTimer(string value)
+        {
+            if (_handle != IntPtr.Zero && _controls.ContainsKey(27) && Text(27) != value)
+                N.SetWindowText(_controls[27], value);
+        }
 
         internal void SelectRoute(SearchRoutePreview[] routes, int index)
         {
@@ -81,15 +102,22 @@ namespace Igtap.Tas.UI
             _scale=Math.Max(1,N.GetDpiForWindow(_handle)/96f);_theme.Scale(_scale);NativeTheme.DarkTitle(_handle);
             _theme.WindowIcon(_handle);
             Add(1,"BUTTON","Refresh map");Add(2,"BUTTON","Fit goals");Add(3,"BUTTON","Center player");Add(23,"BUTTON","Improve Run");
-            Add(4,"STATIC","Click to place  ·  Drag to move  ·  Middle-drag to pan  ·  Wheel to zoom");
+            Add(4,"STATIC","");
             Add(5,"LISTBOX","");Add(6,"STATIC","X");Add(7,"EDIT","0");Add(8,"STATIC","Y");Add(9,"EDIT","0");
             Add(10,"STATIC","Radius");Add(11,"EDIT","24");Add(12,"BUTTON","Apply point");
             Add(13,"BUTTON","Move up");Add(14,"BUTTON","Move down");Add(15,"BUTTON","Delete point");
             Add(16,"BUTTON","Clear route");Add(17,"BUTTON","Add current player");
             Add(19,"STATIC","");
-            Add(20,"STATIC","Candidate routes");Add(21,"LISTBOX","");Add(22,"STATIC","Checkpoint order and finish");
+            Add(20,"STATIC","Predicted routes");Add(21,"LISTBOX","");Add(22,"STATIC","Checkpoint order and finish");
             Add(24, "BUTTON", "Draw forbidden zones");
             Add(25, "BUTTON", "Delete zone");
+            Add(26, "STATIC", "Improve (s)"); Add(27, "EDIT", "30");
+            Add(28, "BUTTON", "Save map..."); Add(29, "BUTTON", "Load map...");
+            Add(30, "BUTTON", "Jump / clip markers"); Add(31, "BUTTON", "Fit full path");
+            if (!NativeTooltips.InitializeBars()) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Add(32, "msctls_trackbar32", "");
+            Add(33, "STATIC", "");
+            Add(34, "BUTTON", "Avoid crossings", check: true);
             _tooltips = new NativeTooltips(_handle, _controls,
                 (1, "Recapture collider outlines in the current game world. Useful after a map or level change."),
                 (2, "Fit the player, checkpoints, and selected candidate route into view."),
@@ -105,20 +133,29 @@ namespace Igtap.Tas.UI
                 (16, "Clear the checkpoint list for this search."),
                 (17, "Place a checkpoint at the player's current world position."),
                 (21, "Preview a route on the map. A winning route appears first, followed by partial routes ranked by checkpoints reached and distance to the next point."),
-                (23, "Search again from the highlighted route's inputs. Uses the selected Beam or Wave mode and one search-time budget for the whole route."),
+                (23, "Improve the highlighted candidate using the independent Improve timer. Change the seconds between passes."),
+                (27, "Total seconds for the next improvement pass. Shared with Results. Regular search and per-checkpoint budgets stay unchanged."),
+                (34, NativePathFinderWindow.CrossingHelp),
+                (28, "Save this map's ordered checkpoints, radii, finish and forbidden zones as a .tasmap file."),
+                (29, "Replace the layout with a saved one for this course or custom map revision. The TAS inputs and search limits stay unchanged."),
+                (30, "Show takeoffs in yellow and likely wallclips in pink. A clip needs an airborne turn into a wall followed by a jump."),
+                (31, "Fit the entire recorded path and the selected prediction. Fit goals returns to the search section."),
+                (32, "Drag through the recorded TAS and the selected prediction. Left and right step one frame. This does not move the game or edit inputs."),
                 (24, "Toggle forbidden zone editing. Drag a rectangle to add a zone. Drag a red zone to move it. Searches reject the player position crossing any marked zone."),
                 (25, "Remove the selected forbidden zone."));
             if(View!=null)N.SetWindowText(_controls[11],View.Options.GoalRadius.ToString("R",CultureInfo.InvariantCulture));
             Fonts();
             _signature="";_revision=-1;_requestedMapKey=null;_routes=null;_zoneMode=false;_selectedZone=-1;
-            _shownZones=Array.Empty<ForbiddenZone>();Layout();Refresh();
+            _shownZones=Array.Empty<ForbiddenZone>();_selectedPreview=null;_recorded=null;_notice="";_fitAfterLoad=false;
+            Layout();Refresh();
             if(_visible)N.ShowWindow(_handle,5);
         }
-        private void Add(int id,string kind,string text)
+        private void Add(int id,string kind,string text, bool check = false)
         {
-            uint style=kind=="LISTBOX"?0x00A00001u:kind=="EDIT"?0x00800080u:kind=="BUTTON"?11u:0;
+            uint style=kind=="LISTBOX"?0x00A00001u:kind=="EDIT"?0x00800080u:kind=="BUTTON"?(check?3u:11u):kind=="msctls_trackbar32"?16u:0;
             var h=N.CreateWindowEx(0,kind,text,0x50010000|style,0,0,1,1,_handle,new IntPtr(id),N.GetModuleHandle(null),IntPtr.Zero);
             if(h==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());_controls[id]=h;
+            if(check)N.SetWindowTheme(h, "", "");
             if(kind=="EDIT")N.SendMessage(h,0xC5,new IntPtr(32),IntPtr.Zero);
         }
         private void Fonts()
@@ -136,8 +173,13 @@ namespace Igtap.Tas.UI
             var moves = new List<(IntPtr Window, int X, int Y, int Width, int Height, uint Visibility)>(_controls.Count);
             void Move(int id, int x, int y, int width, int height) => moves.Add((_controls[id],
                 (int)(x * _scale), (int)(y * _scale), (int)(width * _scale), (int)(height * _scale), 0));
-            _map=new N.Rect{Left=(int)(16*_scale),Top=(int)(92*_scale),Right=(int)((side-16)*_scale),Bottom=(int)((h-52)*_scale)};
-            Move(1,16,14,128,32);Move(2,154,14,112,32);Move(3,276,14,140,32);Move(23,426,14,198,32);Move(4,16,56,side-32,26);
+            _map=new N.Rect{Left=(int)(16*_scale),Top=(int)(92*_scale),Right=(int)((side-16)*_scale),Bottom=(int)((h-100)*_scale)};
+            Move(1,16,14,112,30);Move(2,134,14,92,30);Move(3,232,14,124,30);Move(31,362,14,114,30);
+            Move(28,side,14,132,30);Move(29,side+144,14,132,30);
+            Move(30,16,52,154,30); Move(26,180,57,82,25); Move(27,264,52,60,30);
+            Move(34,334,52,138,30); Move(23,476,52,104,30);
+            Move(4,16,h-94,side-32,20);
+            Move(32,16,h-72,side-32,28);Move(33,side,h-86,276,40);
             Move(24, side, 52, 164, 30); Move(25, side + 174, 52, 102, 30);
             int listSpace=Math.Max(136,h-396), pointHeight=(listSpace-50)/2;
             Move(22,side,92,276,22);Move(5,side,115,276,pointHeight);
@@ -169,7 +211,8 @@ namespace Igtap.Tas.UI
         {
             if(Pending)throw new InvalidOperationException("Wait for the previous map edit to apply.");
             if(!_channel.Send(c))throw new InvalidOperationException("The Studio command queue is unavailable.");
-            if(c.Action=="searchCheckpoints"||c.Action=="searchCheckpointPlayer"||c.Action=="searchForbiddenZones")_pendingSequence=c.Sequence;
+            if(c.Action=="searchCheckpoints"||c.Action=="searchCheckpointPlayer"||c.Action=="searchForbiddenZones"||c.Action=="searchLoadMap")_pendingSequence=c.Sequence;
+            _notice="";
             _error="";
         }
         private void Save(List<SearchCheckpoint> points,int selected)
@@ -188,6 +231,16 @@ namespace Igtap.Tas.UI
         }
         private void Click(int id)
         {
+            if (id == 28 || id == 29) { LayoutFile(id == 28); return; }
+            if (id == 30)
+            {
+                _markers = !_markers;
+                N.InvalidateRect(_controls[30], IntPtr.Zero, false);
+                UpdateCursor(_cursor);
+                return;
+            }
+            if (id == 31) { Fit(true); return; }
+            if (id == 34) { _crossingsChanged?.Invoke(N.SendMessage(_controls[34], 0xF0, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1); return; }
             if (id == 24)
             {
                 EndInteraction();
@@ -335,7 +388,113 @@ namespace Igtap.Tas.UI
             Send(new Command { Action = "searchForbiddenZones", SearchOptions = new SearchOptions { ForbiddenZones = zones.ToArray() } });
             _selectedZone = selected;
         }
-        private void Fit()
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct FileDialog
+        {
+            public int Size;
+            public IntPtr Owner, Instance;
+            public string Filter;
+            public IntPtr CustomFilter;
+            public int MaxCustom, FilterIndex;
+            public IntPtr File;
+            public int MaxFile;
+            public IntPtr FileTitle;
+            public int MaxTitle;
+            public string Directory, Title;
+            public uint Flags;
+            public ushort Offset, ExtensionOffset;
+            public string Extension;
+            public IntPtr Data, Hook, Template, Reserved;
+            public int ReservedValue, FlagsEx;
+        }
+        [DllImport("comdlg32.dll", CharSet = CharSet.Unicode)] private static extern bool GetSaveFileName(ref FileDialog dialog);
+        [DllImport("comdlg32.dll", CharSet = CharSet.Unicode)] private static extern bool GetOpenFileName(ref FileDialog dialog);
+        [DllImport("comdlg32.dll")] private static extern uint CommDlgExtendedError();
+
+        private void LayoutFile(bool save)
+        {
+            var view = View;
+            if (view == null || Pending || (!save && (!Editable || !view.CanStart))) return;
+            EndInteraction();
+            var layout = save ? CheckpointLayout.Capture(view.LayoutMap, view.Options) : null;
+            Directory.CreateDirectory(view.LayoutDirectory);
+            const int capacity = 32768;
+            var file = Marshal.AllocHGlobal(capacity * 2);
+            try
+            {
+                Marshal.WriteInt16(file, 0);
+                var dialog = new FileDialog { Size = Marshal.SizeOf<FileDialog>(), Owner = _handle,
+                    Filter = "Checkpoint maps (*.tasmap)\0*.tasmap\0\0", FilterIndex = 1,
+                    File = file, MaxFile = capacity, Directory = view.LayoutDirectory, Extension = "tasmap",
+                    Title = save ? "Save checkpoint map" : "Load checkpoint map",
+                    // Explorer, keep working directory, hide read-only, require a
+                    // real folder and confirm replacement or require an existing file.
+                    Flags = 0x80000u | 0x800u | 0x8u | 0x4u | (save ? 2u : 0x1000u) };
+                if (!(save ? GetSaveFileName(ref dialog) : GetOpenFileName(ref dialog)))
+                {
+                    uint error = CommDlgExtendedError();
+                    if (error != 0) throw new InvalidOperationException("File picker error " + error + ".");
+                    return;
+                }
+                string path = Marshal.PtrToStringUni(file);
+                if (!string.Equals(Path.GetExtension(path), ".tasmap", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Choose a .tasmap file.");
+                if (save)
+                {
+                    SearchFiles.Write(path, layout);
+                    _notice = "Saved " + Path.GetFileName(path);
+                }
+                else
+                {
+                    var options = CheckpointLayout.Read(path).Apply(view.LayoutMap, view.Options);
+                    Send(new Command { Action = "searchLoadMap", Name = view.LayoutMap, SearchOptions = options });
+                    _selected = 0; _selectedZone = -1; _fitAfterLoad = true;
+                }
+                _error = "";
+                Refresh();
+            }
+            finally { Marshal.FreeHGlobal(file); }
+        }
+
+        private void Timeline(SearchView view, bool visible)
+        {
+            var recorded = visible ? view.Recorded : RouteTimeline.Empty;
+            var route = SelectedRoute;
+            if (ReferenceEquals(recorded, _recorded) && ReferenceEquals(route, _selectedPreview)) return;
+            _recorded = recorded;
+            _selectedPreview = route;
+            _prediction = route == null ? Array.Empty<MotionVector>() :
+                route.Winner && view.Result.Path.Length > 0 ? view.Result.Path : route.Path;
+            _join = recorded.Path.Length > 0 ? recorded.Path.Length - 1 : Math.Max(0, view.CapturedStartFrame);
+            _first = recorded.Path.Length > 0 ? 0 : _join;
+            _last = _join + Math.Max(0, _prediction.Length - 1);
+            var slider = _controls[32];
+            // Separate 32-bit messages support movies longer than 65,535 frames.
+            N.SendMessage(slider, 0x408, IntPtr.Zero, new IntPtr(_last));
+            N.SendMessage(slider, 0x407, IntPtr.Zero, new IntPtr(_first));
+            N.SendMessage(slider, 0x405, new IntPtr(1), new IntPtr(_last));
+            N.EnableWindow(slider, _last > _first);
+            UpdateCursor(_last);
+        }
+
+        private void UpdateCursor(int cursor)
+        {
+            _cursor = Math.Max(_first, Math.Min(_last, cursor));
+            bool future = _cursor > _join;
+            var label = (_cursor == 0 ? "Start" : "Frame " + (_cursor - 1)) + (future ? "  |  Predicted" : "  |  Recorded");
+            if (_markers)
+            {
+                var marks = future ? _selectedPreview?.Markers : _recorded?.Markers;
+                if (marks != null) foreach (var mark in marks)
+                    if (mark.Cursor == _cursor - (future ? _join : 0)) label += mark.Wallclip ? "  |  Wallclip" : "  |  Jump";
+            }
+            N.SetWindowText(_controls[33], _last > _first ? label : "No path yet");
+            N.SetWindowText(_controls[4], "Recorded in blue   /   Prediction in teal or green" +
+                (_markers ? "   /   Jump in yellow   /   Clip in pink" : "   /   Drag the slider or use arrow keys"));
+            N.InvalidateRect(_handle, ref _map, false);
+        }
+        private void Fit(bool fullPath = false)
         {
             if(View==null)return;double minX=View.Player.X-128,maxX=View.Player.X+128,minY=View.Player.Y-128,maxY=View.Player.Y+128;
             foreach(var p in Points){minX=Math.Min(minX,p.X-p.Radius);maxX=Math.Max(maxX,p.X+p.Radius);minY=Math.Min(minY,p.Y-p.Radius);maxY=Math.Max(maxY,p.Y+p.Radius);}
@@ -344,8 +503,12 @@ namespace Igtap.Tas.UI
             if (SelectedRoute is SearchRoutePreview route)
                 foreach (var p in route.Path)
                 { minX=Math.Min(minX,p.X); maxX=Math.Max(maxX,p.X); minY=Math.Min(minY,p.Y); maxY=Math.Max(maxY,p.Y); }
+            if (fullPath && _recorded != null)
+                foreach (var p in _recorded.Path)
+                { minX=Math.Min(minX,p.X); maxX=Math.Max(maxX,p.X); minY=Math.Min(minY,p.Y); maxY=Math.Max(maxY,p.Y); }
             _centerX=(minX+maxX)*.5;_centerY=(minY+maxY)*.5;
             _zoom=Math.Max(.001,Math.Min(20,Math.Min((_map.Right-_map.Left)/Math.Max(1,maxX-minX),(_map.Bottom-_map.Top)/Math.Max(1,maxY-minY))*.85));
+            N.InvalidateRect(_handle,ref _map,false);
         }
         public void Refresh()
         {
@@ -375,7 +538,9 @@ namespace Igtap.Tas.UI
             if(View.MapRevision>0&&_revision!=View.MapRevision){bool first=_revision<0;_revision=View.MapRevision;if(first)Fit();N.InvalidateRect(_handle,IntPtr.Zero,false);}
             if (!_shownZones.SequenceEqual(Zones))
             {
-                if (_zoneDrawing) EndInteraction();
+                // A new drag can start after an edit is acknowledged but before
+                // the next repaint. Cancel only if its own starting zones changed.
+                if (_zoneDrawing && !_zonesAtDrag.SequenceEqual(Zones)) EndInteraction();
                 _shownZones = Zones;
                 N.InvalidateRect(_handle, ref _map, false);
             }
@@ -400,19 +565,29 @@ namespace Igtap.Tas.UI
                 N.InvalidateRect(_handle,IntPtr.Zero,false);
             }
             bool editable = Editable;
+            Timeline(View, geometryVisible);
+            if (_fitAfterLoad && !Pending)
+            {
+                _fitAfterLoad = false;
+                if (snapshot.Error.Length == 0) { _notice = "Loaded checkpoint map."; SelectPoint(); Fit(); }
+                else _error = snapshot.Error;
+            }
+            N.EnableWindow(_controls[28], !Pending && !stale && (Points.Length + Zones.Length > 0));
+            N.EnableWindow(_controls[29], editable && View.CanStart && !stale);
             if ((!editable || stale) && (_dragIndex >= 0 || _zoneDrawing)) EndInteraction();
             foreach(int id in new[]{7,9,11,12,13,14,15,16,17})N.EnableWindow(_controls[id],editable);
             N.EnableWindow(_controls[23], CanImprove);
             N.EnableWindow(_controls[24], editable && !stale);
             N.EnableWindow(_controls[25], editable && !stale && _zoneMode && _selectedZone >= 0 && _selectedZone < Zones.Length);
-            string hint = _zoneMode ? "Drag to draw a zone. Drag a red zone to move it." :
-                "Click to place. Drag to move. Middle-drag to pan. Wheel to zoom.";
-            if (Text(4) != hint) N.SetWindowText(_controls[4], hint);
             string status=_error.Length>0?_error:stale?"Waiting for current-map geometry. Pause the initialized TAS to capture it.":Pending?"Applying map edit...":_zoneMode?
-                $"{Zones.Length} forbidden zones. Candidates stop when the player crosses a red zone.":Points.Length==0?"Click the map to place the finish. Solid: blue | Hazard: red | Other: amber":
-                Points.Length+" checkpoints, required in order. Final point is the finish. Drag numbered points to move them.";
+                $"{Zones.Length} forbidden zones. Drag to draw a zone or move a red zone.":Points.Length==0?"Click the map to place the finish. Solid: blue | Hazard: red | Other: amber":
+                Points.Length+" checkpoints. Last is the finish. Drag points to move. Middle-drag to pan. Wheel to zoom.";
             if (_error.Length == 0 && !stale && !Pending && SelectedRoute is SearchRoutePreview shown && !string.IsNullOrEmpty(shown.BlockedBy))
                 status = $"Stopped after {shown.Frames} frames. {shown.BlockedBy}";
+            if (View.Busy || View.Preview || _zoneMode) _notice = "";
+            if (_error.Length == 0 && !stale && !Pending && _notice.Length > 0) status = _notice;
+            if (_error.Length == 0 && !stale && !Pending && View.RouteReplayStatus.Length > 0)
+                status = View.RouteReplayStatus;
             // Avoid invalidating a STATIC control on every 100 ms refresh.
             if(Text(19)!=status)N.SetWindowText(_controls[19],status);
         }
@@ -439,6 +614,7 @@ namespace Igtap.Tas.UI
                         Layout(); return IntPtr.Zero;
                     case 0x111:
                         int id=(int)(wp.ToInt64()&0xffff),code=(int)((wp.ToInt64()>>16)&0xffff);
+                        if (id == 27 && code == 0x300 && _controls.ContainsKey(27)) _timerChanged?.Invoke(Text(27));
                         if(id==5&&code==1){_selected=N.SendMessage(_controls[5],0x188,IntPtr.Zero,IntPtr.Zero).ToInt32();SelectPoint();N.InvalidateRect(hwnd,IntPtr.Zero,false);}
                         else if (id == 21 && code == 1)
                         {
@@ -448,6 +624,10 @@ namespace Igtap.Tas.UI
                             N.InvalidateRect(hwnd, IntPtr.Zero, false);
                         }
                         else if(code==0)Click(id);return IntPtr.Zero;
+                    case 0x114: // WM_HSCROLL. Read full position, including during thumb tracking.
+                        if (_controls.TryGetValue(32, out var slider) && lp == slider)
+                            UpdateCursor(N.SendMessage(slider, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt32());
+                        return IntPtr.Zero;
                     case 0x201:
                         if (InMap(x, y) && !_panning)
                         { if (_zoneMode) BeginZone(x, y); else BeginPoint(x, y); }
@@ -471,7 +651,7 @@ namespace Igtap.Tas.UI
                         return IntPtr.Zero;
                     case 0x2B:
                         var draw = Marshal.PtrToStructure<N.DrawItem>(lp);
-                        _theme.Button(draw, selected: draw.Id == 24 && _zoneMode);
+                        _theme.Button(draw, selected: draw.Id == 24 && _zoneMode || draw.Id == 30 && _markers);
                         return new IntPtr(1);
                     case 0x133:case 0x134:case 0x135:case 0x138:uint c=message==0x133||message==0x134?NativeTheme.Input:NativeTheme.Back;N.SetBkColor(wp,c);N.SetTextColor(wp,NativeTheme.Text);return _theme.Brush(c);
                     case 0x14:return new IntPtr(1);
@@ -500,11 +680,13 @@ namespace Igtap.Tas.UI
                         uint color=body.Kind=="solid"?NativeTheme.Blue:body.Kind=="hazard"?NativeTheme.Red:NativeTheme.Amber;
                         DrawOutline(memory,body,color);
                     }
-                    if (SelectedRoute is SearchRoutePreview route && route.Path.Length > 0)
+                    if (_recorded?.Path.Length > 0)
+                        DrawRoute(memory, _recorded.Path, 0xFF9955, _cursor);
+                    if (_selectedPreview is SearchRoutePreview route && _prediction.Length > 0)
                     {
                         uint color = route.Winner ? NativeTheme.Green : NativeTheme.Accent;
-                        DrawRoute(memory, route.Path, color);
-                        var end = route.Path[route.Path.Length-1];
+                        DrawRoute(memory, _prediction, color, _cursor - _join);
+                        var end = _prediction[_prediction.Length-1];
                         Circle(memory,ScreenX(end.X),ScreenY(end.Y),(int)(5*_scale),
                             string.IsNullOrEmpty(route.BlockedBy) ? color : NativeTheme.Red);
                     }
@@ -518,6 +700,19 @@ namespace Igtap.Tas.UI
                         _theme.Label(memory,label,(i+1).ToString(),NativeTheme.Text,_theme.Normal,0x8825);
                     }
                     if(View!=null){int px=ScreenX(View.Player.X),py=ScreenY(View.Player.Y);Line(memory,px-7,py,px+7,py,NativeTheme.Accent);Line(memory,px,py-7,px,py+7,NativeTheme.Accent);}
+                    if (_markers)
+                    {
+                        if (_recorded != null) DrawEvents(memory, _recorded.Path, _recorded.Markers);
+                        if (_selectedPreview != null) DrawEvents(memory, _prediction, _selectedPreview.Markers);
+                    }
+                    var track = _cursor < _join || _prediction.Length == 0 ? _recorded?.Path : _prediction;
+                    int index = track == _prediction ? _cursor - _join : _cursor;
+                    if (track != null && index >= 0 && index < track.Length)
+                    {
+                        int x = ScreenX(track[index].X), y = ScreenY(track[index].Y);
+                        Circle(memory, x, y, (int)(9 * _scale), NativeTheme.Back);
+                        Circle(memory, x, y, (int)(8 * _scale), NativeTheme.Text);
+                    }
                 }
                 finally{N.RestoreDC(memory,saved);}
                 N.BitBlt(dc,0,0,area.Right,area.Bottom,memory,0,0,0x00CC0020);
@@ -561,16 +756,43 @@ namespace Igtap.Tas.UI
         }
         private static void Line(IntPtr dc,int x,int y,int x2,int y2,uint color)
         {var pen=N.CreatePen(0,1,color);var old=N.SelectObject(dc,pen);N.MoveToEx(dc,x,y,IntPtr.Zero);N.LineTo(dc,x2,y2);N.SelectObject(dc,old);N.DeleteObject(pen);}
-        private void DrawRoute(IntPtr dc, MotionVector[] path, uint color)
+        private void DrawEvents(IntPtr dc, MotionVector[] path, RouteMarker[] events)
+        {
+            foreach (var mark in events)
+            {
+                if (mark.Cursor < 0 || mark.Cursor >= path.Length) continue;
+                var at = path[mark.Cursor];
+                int x = ScreenX(at.X), y = ScreenY(at.Y);
+                if (!InMap(x, y)) continue;
+                if (mark.Wallclip) Circle(dc, x, y, (int)(6 * _scale), 0xCA62FF);
+                else
+                {
+                    int r = (int)(5 * _scale);
+                    Line(dc, x - r, y + r, x, y - r, NativeTheme.Amber);
+                    Line(dc, x + r, y + r, x, y - r, NativeTheme.Amber);
+                }
+            }
+        }
+        private void DrawRoute(IntPtr dc, MotionVector[] path, uint color, int cursor)
         {
             var pen = N.CreatePen(0, (int)Math.Max(2, 2 * _scale), color);
+            var later = N.CreatePen(0, 1, NativeTheme.Muted);
             var old = N.SelectObject(dc,pen);
             try
             {
-                N.MoveToEx(dc,ScreenX(path[0].X),ScreenY(path[0].Y),IntPtr.Zero);
-                for (int i = 1; i < path.Length; i++) N.LineTo(dc,ScreenX(path[i].X),ScreenY(path[i].Y));
+                int x = ScreenX(path[0].X), y = ScreenY(path[0].Y);
+                N.MoveToEx(dc,x,y,IntPtr.Zero);
+                int fade = Math.Max(0, cursor) + 1;
+                for (int i = 1; i < path.Length; i++)
+                {
+                    if (i == fade) N.SelectObject(dc,later);
+                    int nextX = ScreenX(path[i].X), nextY = ScreenY(path[i].Y);
+                    if (x == nextX && y == nextY) continue;
+                    x = nextX; y = nextY;
+                    N.LineTo(dc,x,y);
+                }
             }
-            finally { N.SelectObject(dc,old);N.DeleteObject(pen); }
+            finally { N.SelectObject(dc,old);N.DeleteObject(pen);N.DeleteObject(later); }
         }
         private static void Circle(IntPtr dc,int x,int y,int radius,uint color)
         {var pen=N.CreatePen(0,2,color);var old=N.SelectObject(dc,pen);var brush=N.SelectObject(dc,N.GetStockObject(5));N.Ellipse(dc,x-radius,y-radius,x+radius,y+radius);N.SelectObject(dc,brush);N.SelectObject(dc,old);N.DeleteObject(pen);}

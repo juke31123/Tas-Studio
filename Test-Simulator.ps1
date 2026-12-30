@@ -4,7 +4,10 @@ param(
     [string]$TasPath,
     [string]$ReferenceTasPath,
     [switch]$ReplayOnly,
+    [switch]$TraceTimeline,
     [switch]$ContinueEditing,
+    [switch]$CursorSearch,
+    [string]$CandidateJob,
     [int]$ReferenceEndFrame = -1,
     [ValidateRange(0,999999)][int]$ReferenceCaptureStartFrame = 0,
     [switch]$SearchSmoke,
@@ -67,6 +70,9 @@ if ($ReplayOnly -and (!$referencePath -or $ReferenceEndFrame -ne $recording.Fram
     throw 'ReplayOnly needs a full reference TAS without simulator capture or search options.'
 }
 if ($ContinueEditing -and !$ReplayOnly) { throw 'ContinueEditing requires ReplayOnly.' }
+if ($CandidateJob -and (!$ReplayOnly -or $ContinueEditing)) { throw 'CandidateJob requires ReplayOnly without ContinueEditing.' }
+if ($TraceTimeline -and (!$ReplayOnly -or $ContinueEditing)) { throw 'TraceTimeline requires ReplayOnly without ContinueEditing.' }
+if ($CursorSearch -and (!$ContinueEditing -or $ReferenceEndFrame -lt 2)) { throw 'CursorSearch needs ContinueEditing and at least two recorded frames.' }
 if ($ReferenceCaptureStartFrame -gt 0 -and ($null -eq $referencePath -or $ReferenceCaptureStartFrame -ge $ReferenceEndFrame)) { throw 'ReferenceCaptureStartFrame requires a reference and must precede ReferenceEndFrame.' }
 if ($ReferenceCaptureStartFrame -gt 0 -and $TrajectorySmoke -and $TrajectoryAnchorFrame -ne $ReferenceCaptureStartFrame) { throw 'A late reference trajectory must start at ReferenceCaptureStartFrame.' }
 if($SearchSmoke -and ($null -eq $referencePath -or $SearchSmokeStartFrame -lt 0 -or $SearchSmokeEndFrame -le $SearchSmokeStartFrame -or $ReferenceEndFrame -le $SearchSmokeEndFrame)) { throw 'SearchSmoke requires a captured reference containing the entire selected start/end range.' }
@@ -115,7 +121,14 @@ if ($referencePath) {
     Write-Host "Reference recording: $($recording.Name), frames [0,$ReferenceEndFrame). Original file remains read-only."
 }
 if($ReplayOnly){New-Item -ItemType File -Path (Join-Path $run 'native-replay-only.txt') | Out-Null}
+if($TraceTimeline){New-Item -ItemType File -Path (Join-Path $run 'trace-timeline.txt') | Out-Null}
 if($ContinueEditing){New-Item -ItemType File -Path (Join-Path $run 'continue-editing.txt') | Out-Null}
+if($CursorSearch){Set-Content -LiteralPath (Join-Path $run 'cursor-search.txt') -Value $engine}
+if ($CandidateJob) {
+    foreach ($file in 'job.json','result.json') {
+        Copy-Item -LiteralPath (Join-Path $CandidateJob $file) -Destination $run
+    }
+}
 $buildLog = Join-Path $run 'build.log'
 & dotnet build (Join-Path $PSScriptRoot 'RechargeTas.csproj') -c Release --nologo "-p:ManagedDir=$managed" "-p:HarmonyPath=$HarmonyPath" *> $buildLog
 if ($LASTEXITCODE -ne 0) { throw "Mod build failed: $buildLog" }
@@ -179,7 +192,11 @@ try {
     $process = Start-Process -FilePath (Join-Path $game 'IGTAPfullGame.exe') -ArgumentList @('-batchmode','-nographics','-logFile', ('"' + (Join-Path $run 'unity.log') + '"')) -WorkingDirectory $game -WindowStyle Hidden -PassThru
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     while (!$process.WaitForExit(5000)) {
-        if ($elapsed.Elapsed.TotalSeconds -gt $timeoutSeconds + 15) { Stop-Process -Id $process.Id; throw 'Controlled simulator capture timed out.' }
+        if ($elapsed.Elapsed.TotalSeconds -gt $timeoutSeconds + 15) {
+            Stop-Process -Id $process.Id
+            $process.WaitForExit()
+            throw 'Controlled simulator capture timed out.'
+        }
     }
 }
 finally {

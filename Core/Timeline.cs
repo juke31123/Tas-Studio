@@ -43,6 +43,7 @@ namespace Igtap.Tas.Core
             {
                 var frame = movie.Frames[i];
                 if (frame.FixedTicks >= 0) frame.PreviousFixedTicks = frame.FixedTicks;
+                frame.MapSample = null;
                 frame.Expected = null; frame.World = null; frame.FixedTicks = -1; frame.PuPhase = -1;
             }
         }

@@ -25,7 +25,8 @@ namespace Igtap.Tas.UI
         private IntPtr _handle;
         private string _className, _localError = "",_windowTitle="";
         private float _scale = 1;
-        private bool _initialised;
+        private bool _initialised, _followCursor;
+        private int _followedFrame;
         private int _scroll, _page;
         private NativeCheckpointMap _map;
         private NativeTooltips _tooltips;
@@ -33,8 +34,9 @@ namespace Igtap.Tas.UI
         private static readonly int[][] Pages = {
             new[] { 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 32, 33, 35, 50, 53 },
             new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73, 77 },
-            new[] { 30, 45, 74, 75, 76 }
+            new[] { 30, 45, 74, 75, 76, 78, 79, 80 }
         };
+        internal const string CrossingHelp = "Improve Run tries to cut loops where the selected path crosses itself. Time comes first. Necessary crossings are allowed. Change this between passes.";
         private static readonly (int Id, SearchUpgrades Upgrade, string Label)[] UpgradeControls = {
             (58, SearchUpgrades.OmniDash, "Omni dash"),
             (59, SearchUpgrades.BlockSwap, "Block swap"),
@@ -92,6 +94,9 @@ namespace Igtap.Tas.UI
             Add(32, "COMBOBOX", "");
             Add(74, "COMBOBOX", ""); Add(75, "BUTTON", "Improve Run");
             Add(76, "BUTTON", "Replay selected route");
+            Add(78, "STATIC", "Improve (s)"); Add(79, "EDIT", "30");
+            Add(80, "BUTTON", "Avoid crossings", true);
+            N.SendMessage(_controls[80], 0xF1, IntPtr.Zero, IntPtr.Zero);
             N.EnableWindow(_controls[75], false);
             N.EnableWindow(_controls[76], false);
             foreach(var mode in new[] {"Beam search", "Exhaustive input chain", "Wave search"}) N.SendText(_controls[32],0x143,IntPtr.Zero,mode);
@@ -105,16 +110,18 @@ namespace Igtap.Tas.UI
             N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
             N.EnableWindow(_controls[57], false);
             N.SendMessage(_controls[33], 0xC5, new IntPtr(4000), IntPtr.Zero);
-            Add(45, "STATIC", "Verify in game before using a route. Save edits in the Frame Editor to apply it.");
+            Add(45, "STATIC", "Verify in game, then use Save edits in the Frame Editor.");
             _tooltips = new NativeTooltips(_handle, _controls,
                 (70, "Pick a TAS start frame, mark the route, and set the search limits."),
                 (71, "Control permitted movement, checkpoint scoring, and CPU or GPU resources."),
                 (72, "Read search progress, candidate status, and detailed statistics. You can select and copy text."),
                 (74, "Pick a completed or partial route from this search. The winner is listed first."),
-                (75, "Continue optimizing the selected route. Choose Beam or Wave and set the total time budget in Search setup first."),
-                (76, "Watch the selected route in IGTAP, including a partial route. Cancel / discard preview returns to the original TAS."),
-                (3, "First frame to replace. Frames before this point are kept. Using a result replaces the inputs from this point onward as a draft."),
-                (4, "Copy the current Frame Editor cursor to Start frame."),
+                (75, "Continue optimizing the selected route with Beam or Wave. Each pass uses the Improve timer."),
+                (79, "Seconds for one improvement pass, from 1 to 86400. Change between passes without restarting the search. Applies to the whole route."),
+                (80, CrossingHelp),
+                (76, "Replay even a partial route. Compare in-game and predicted checkpoints in Results. Progress stops at the first death. Cancel / discard preview returns to the original TAS."),
+                (3, "Defaults to the paused TAS frame. Type an earlier frame to seek there in game before searching. All earlier inputs are kept."),
+                (4, "Follow the TAS cursor again. Search starts from the paused game state without simulating earlier inputs."),
                 (35, "Place the finish and any ordered checkpoints on the map. The last point is the finish."),
                 (32, "Beam balances exploration with route refinement. Wave explores and mutates promising routes. Exhaustive input chain tests the hold lengths you supply."),
                 (33, "For Exhaustive input chain. Separate segments with semicolons. R+J:1-6 tests right plus jump held for 1 to 6 frames."),
@@ -228,9 +235,12 @@ namespace Igtap.Tas.UI
             Move(13, right, 349, 180, 28); Move(14, w - 105, 346, 85, 30);
             Move(57, right, 386, half, 28); Move(34, right, 423, half, 28);
 
-            Move(74, 20, 71, w - 368, 200);
-            Move(76, w - 336, 71, 156, 31); Move(75, w - 172, 71, 152, 31);
-            Move(30, 20, 114, w - 40, h - 326); Move(45, 20, h - 201, w - 40, 32);
+            Move(74, 20, 71, w - 544, 200);
+            Move(76, w - 512, 71, 156, 31);
+            Move(78, w - 344, 76, 92, 26); Move(79, w - 252, 71, 68, 31);
+            Move(75, w - 172, 71, 152, 31);
+            Move(45, 20, 114, w - 212, 26); Move(80, w - 172, 110, 152, 26);
+            Move(30, 20, 144, w - 40, h - 318);
             Move(66, 20, h - 165, w - 40, 22); Move(31, 20, h - 141, w - 40, 53);
             Move(26, 20, h - 82, half, 33); Move(27, right, h - 82, half, 33);
             Move(28, 20, h - 42, half, 33); Move(29, right, h - 42, half, 33);
@@ -279,6 +289,8 @@ namespace Igtap.Tas.UI
                         Layout(); return IntPtr.Zero;
                     case 0x111:
                         int id = (int)(wp.ToInt64() & 0xffff), notification = (int)((wp.ToInt64() >> 16) & 0xffff);
+                        if (id == 3 && notification == 0x300) _followCursor = false; // EN_CHANGE
+                        if (id == 79 && notification == 0x300) _map?.SetTimer(Text(79));
                         if (notification == 0) Click(id);
                         if (id == 32 && notification == 1) ShowInputChain();
                         if (id == 74 && notification == 1 && _channel.Latest is Snapshot snapshot)
@@ -314,11 +326,12 @@ namespace Igtap.Tas.UI
         }
         private int Number(int id, int minimum, int maximum)
         { if (!SearchFiles.TryInt(Text(id), minimum, maximum, out int value)) throw new ArgumentException("Enter a whole number between " + minimum + " and " + maximum + "."); return value; }
-        private SearchOptions Options()
+        private SearchOptions Options(bool improvement = false)
         {
             var current = _channel.Latest.Search.Options.Copy();
             current.StartFrame = Number(3, 0, _channel.Latest.Frames); current.Horizon = Number(6, 1, 20000);
-            current.Seconds = Number(8, 1, 86400); current.Workers = Number(10, 1, 32); current.ChunkFrames = Number(14, 1, 30);
+            if (!improvement) current.Seconds = Number(8, 1, 86400);
+            current.Workers = Number(10, 1, 32); current.ChunkFrames = Number(14, 1, 30);
             current.UseFrameTarget=Checked(50);current.SecondsPerCheckpoint=Checked(53);current.UseCheckpointLookahead=current.SecondsPerCheckpoint&&Checked(54);
             if(current.UseFrameTarget)current.FrameAllowance=Number(52,0,20000);
             if(current.UseCheckpointLookahead)current.CheckpointLookaheadFrames=Number(55,1,20000);
@@ -350,7 +363,7 @@ namespace Igtap.Tas.UI
                         else Send(new Command { Action = "searchReplayRoute", Name = result.JobId, Start = selected });
                     }
                     break;
-                case 4: N.SetWindowText(_controls[3], (_channel.Latest?.Cursor ?? 0).ToString()); break;
+                case 4: FollowCursor(_channel.Latest?.Cursor ?? 0); break;
                 case 26:
                     var options=Options();
                     if(options.Checkpoints.Length==0)throw new ArgumentException("Place a finish point on the checkpoint map first.");
@@ -360,23 +373,37 @@ namespace Igtap.Tas.UI
                 case 27: Send(new Command { Action = "searchCancel" }); break;
                 case 28: RequireMatchingOptions(); Send(new Command { Action = "searchVerify" }); break;
                 case 29: RequireMatchingOptions(); Send(new Command { Action = "searchAccept" }); break;
+                case 80: _map?.SetAvoidCrossings(Checked(80)); break;
                 case 35:
-                    _map ??= new NativeCheckpointMap(_channel, _handle, _visible, ImproveRoute, SelectRouteFromMap);
+                    _map ??= new NativeCheckpointMap(_channel, _handle, _visible, ImproveRoute, SelectRouteFromMap,
+                        value => { if (Text(79) != value) N.SetWindowText(_controls[79], value); },
+                        enabled => N.SendMessage(_controls[80], 0xF1, new IntPtr(enabled ? 1 : 0), IntPtr.Zero));
                     _map.Open();
+                    _map.SetTimer(Text(79));
+                    _map.SetAvoidCrossings(Checked(80));
                     _map.SelectRoute(_listedRoutes, SelectedRouteIndex);
                     break;
             }
         }
+        private void FollowCursor(int frame)
+        {
+            if (_followCursor && _followedFrame == frame) return;
+            N.SetWindowText(_controls[3], frame.ToString(CultureInfo.InvariantCulture));
+            // SetWindowText sends EN_CHANGE synchronously, including for our own writes.
+            _followedFrame = frame;
+            _followCursor = true;
+        }
         private void ImproveRoute(string jobId, int index)
         {
-            var options = Options();
+            var options = Options(improvement: true);
             if (options.Mode == "chain") throw new InvalidOperationException("Choose Beam or Wave in Search setup first.");
-            Send(new Command { Action = "searchImprove", Name = jobId, Start = index, SearchOptions = options });
+            Send(new Command { Action = "searchImprove", Name = jobId, Start = index, SearchOptions = options,
+                ImprovementSeconds = Number(79, 1, 86400), AvoidCrossings = Checked(80) });
             if (_localError.Length == 0) SelectPage(2);
         }
         private void RequireMatchingOptions()
         {
-            if (SearchFiles.Hash(Options()) != SearchFiles.Hash(_channel.Latest.Search.Options))
+            if (SearchFiles.Hash(Options(_channel.Latest.Search.ImprovingRoute)) != SearchFiles.Hash(_channel.Latest.Search.Options))
                 throw new InvalidOperationException("These controls changed. Start a new search before verifying or accepting a candidate.");
         }
         private void Send(Command command) { _localError = _channel.Send(command) ? "" : "The Studio command queue is unavailable."; }
@@ -394,6 +421,10 @@ namespace Igtap.Tas.UI
                 foreach (var value in new[] { (3, result.JobId.Length > 0 ? options.StartFrame : snapshot.Cursor), (6, options.Horizon), (8, options.Seconds), (10, options.Workers), (14, options.ChunkFrames) })
                     N.SetWindowText(_controls[value.Item1], value.Item2.ToString(CultureInfo.InvariantCulture));
                 _initialised = true;
+                N.SetWindowText(_controls[79], search.ImprovementSeconds.ToString(CultureInfo.InvariantCulture));
+                N.SendMessage(_controls[80], 0xF1, new IntPtr(search.AvoidCrossings ? 1 : 0), IntPtr.Zero);
+                _followedFrame = snapshot.Cursor;
+                _followCursor = result.JobId.Length == 0 || options.StartFrame == snapshot.Cursor;
                 for (int i = 0; i < 4; i++) N.SendMessage(_controls[21 + i], 0xF1, new IntPtr(((int)options.Abilities & (1 << i)) != 0 ? 1 : 0), IntPtr.Zero);
                 foreach (var control in UpgradeControls)
                     N.SendMessage(_controls[control.Id], 0xF1, new IntPtr((options.DisabledUpgrades & control.Upgrade) == 0 ? 1 : 0), IntPtr.Zero);
@@ -409,29 +440,40 @@ namespace Igtap.Tas.UI
                 N.SetWindowText(_controls[65],options.CheckpointArrivals.ToString(CultureInfo.InvariantCulture));
                 ShowInputChain();
             }
+            if (_followCursor && search.CanStart && !search.Preview) FollowCursor(snapshot.Cursor);
             Text(62, UnlockText(snapshot));
             Text(15,options.Checkpoints.Length==0?"Place a finish point on the checkpoint map.":options.Checkpoints.Length+" checkpoints. Last point is the finish.");
             Text(5,Checked(50)?"Target frames":"Maximum frames");Text(7,Checked(53)?"Seconds per checkpoint":"Search time (seconds)");
             string progress = search.Busy ? "  |  " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s elapsed" : "";
             Text(66, result.Status + progress);
             bool staged = options.SecondsPerCheckpoint && !search.ImprovingRoute;
-            int timeBudget = options.Seconds * (staged ? Math.Max(1, result.CheckpointCount) : 1) + result.WallclipExtraSeconds;
+            int timeBudget = (search.ImprovingRoute ? search.ImprovementSeconds :
+                options.Seconds * (staged ? Math.Max(1, result.CheckpointCount) : 1)) + result.WallclipExtraSeconds;
             int savedFrames = result.ImprovementBaselineFrames - result.BestFrames;
             string comparison = result.ImprovementBaselineFrames > 0 && result.BestFrames >= 0
                 ? "\r\nSelected " + result.ImprovementBaselineFrames + " frames | Result " + result.BestFrames + " frames | Saved " +
                     savedFrames + " frames (" + (savedFrames / (double)snapshot.Fps).ToString("0.000", CultureInfo.InvariantCulture) + " s)" : "";
+            bool hasReplay = search.RouteReplayStatus.Length > 0;
+            string stage = result.ActiveCheckpoint == 0 && result.Finished
+                ? (result.Inputs.Length > 0 ? "Route complete" : "Search finished")
+                : "Point " + result.ActiveCheckpoint + " / " + result.CheckpointCount;
             Text(30, "Status: " + result.Status + "\r\n" +
-                "Checkpoints " + result.CheckpointsReached+" / "+(options.Checkpoints.Length==0?1:options.Checkpoints.Length)+" | "+
+                (hasReplay ? search.RouteReplayStatus + "\r\n" :
+                    (result.NativeProgress ? "In-game" : "Predicted") +
+                    " checkpoints " + result.CheckpointsReached+" / "+(result.CheckpointCount > 0 ? result.CheckpointCount : Math.Max(1, options.Checkpoints.Length))+" | ") +
                 "Depth " + result.Depth + " / " + options.FrameLimit + " frames"+(options.UseFrameTarget?" (target "+options.Horizon+")":"")+" | Evaluations " + result.Evaluated + " | Simulated frames " + result.SimulatedFrames +
                 "\r\nElapsed " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s | Search budget " + timeBudget + " s | PUs " + result.Pus + " | Unsupported rollouts " + result.Unsupported +
-                (staged?"\r\n"+(result.ActiveCheckpoint==0&&result.Finished?"Route complete":"Point "+result.ActiveCheckpoint+" / "+result.CheckpointCount)+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+(options.Seconds + result.StageWallclipExtraSeconds)+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
+                (staged?"\r\n"+stage+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+(options.Seconds + result.StageWallclipExtraSeconds)+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
                 (staged&&options.UseCheckpointLookahead?"\r\nLookahead work "+result.LookaheadSimulatedFrames+" frames | Score "+(result.BestScore==double.MaxValue?"--":result.BestScore.ToString("0.0",CultureInfo.InvariantCulture))+(result.LookaheadDistance==double.MaxValue?"":" | Next distance "+result.LookaheadDistance.ToString("0.0",CultureInfo.InvariantCulture)):"")+
                 (result.Seconds > 0 ? " | " + (result.SimulatedFrames / result.Seconds).ToString("0", CultureInfo.InvariantCulture) + " sim frames/s" : "") +
                 "\r\nBest " + (result.BestFrames < 0 ? "--" : result.BestFrames + " frames") + " | Nearest " + (result.NearestDistance == double.MaxValue ? "--" : result.NearestDistance.ToString("0.0", CultureInfo.InvariantCulture)) +
-                " | " + (search.RouteReplayStatus.Length > 0 ? search.RouteReplayStatus : result.Verification) +
+                " | " + result.Verification +
                 (search.Preview ? " | Native frame " + snapshot.Cursor + " / " + snapshot.Frames : "") +
                 (result.ChainCombinations > 0 ? "\r\nChain combinations: up to " + result.ChainCombinations : "") +
                 comparison +
+                (result.SelectedCrossings.HasValue ? "\r\nSelf-crossings | Selected " + result.SelectedCrossings +
+                    " | Result " + (result.ResultCrossings?.ToString() ?? "--") + " | Loop edits proposed " + result.CrossingEdits +
+                    (result.CrossingScanLimited ? " (partial scan)" : "") : "") +
                 (options.TryWallclips ? "\r\nWallclip trials " + result.WallclipTrials : "") +
                 (result.WallclipExtraSeconds > 0 ? " | Wallclip time added +" + result.WallclipExtraSeconds + " s" : "") +
                 (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Plateau changes " + result.PlateauDrifts + " | Cached states " + result.StateHits + " / replays " + result.StateReplays :
@@ -440,7 +482,7 @@ namespace Igtap.Tas.UI
                     "\r\nScheduling: " + result.Scheduling + " | Tasks " + result.WorkerTasks + " | Stolen " + result.StolenTasks : "") +
                 (string.IsNullOrEmpty(result.GpuStatus) ? "\r\nGPU Assist | " + search.GpuCompatibility :
                     "\r\nGPU Assist | " + result.GpuStatus + " | Screened " + result.GpuRollouts + " | CPU checks " + result.GpuProposals) +
-                "\r\n" + result.Message);
+                (hasReplay ? "" : "\r\n" + result.Message));
             Text(31, _localError.Length > 0 ? _localError : snapshot.Error);
             N.EnableWindow(_controls[26], search.CanStart&&options.Checkpoints.Length>0); N.EnableWindow(_controls[28], !search.Busy && !search.Preview && result.Inputs.Length > 0);
             N.EnableWindow(_controls[29], search.CanAccept);
@@ -484,7 +526,7 @@ namespace Igtap.Tas.UI
                 {
                     var route = routes[i];
                     string name = route.Winner ? "Winner" : route.SelectedSeed ? "Original selection" : "Run " + (i + 1);
-                    N.SendText(combo, 0x143, IntPtr.Zero, $"{name} · {route.Frames} frames · {route.Checkpoints}/{search.Result.CheckpointCount} checkpoints");
+                    N.SendText(combo, 0x143, IntPtr.Zero, $"{name} · {route.Frames} frames · {route.Checkpoints}/{search.Result.CheckpointCount} predicted");
                 }
                 N.SendMessage(combo, 0x14E, new IntPtr(routes.Length == 0 ? -1 : 0), IntPtr.Zero);
             }

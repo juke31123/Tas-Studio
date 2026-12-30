@@ -11,6 +11,7 @@ using Igtap.Tas.Core.Search;
 using Igtap.Tas.Core.Simulation;
 using Igtap.Tas.Runtime;
 using UnityEngine;
+using ClimbEntry = Igtap.Tas.Core.Search.WallclipInputs.ClimbEntry;
 
 internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation
 {
@@ -107,6 +108,26 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
                 var wallBody = wall.collider.attachedRigidbody;
                 float? wallX = gap > 0 && (wallBody == null || wallBody.bodyType == RigidbodyType2D.Static) && side * wall.normal.x <= -.99f
                     ? wall.point.x - _simulation.WorldOriginInScene.x : (float?)null;
+                if (wallX.HasValue && gap <= 25f && !player.OnWall && player.Velocity.y > 0 &&
+                    (bool)NormalJump.GetValue(player))
+                {
+                    // The front ground ray reaches 25 units. Keep the extra
+                    // coasting trials local to a usable face on either side.
+                    bool facingAway = player.facingRight != (side > 0);
+                    bool pending = !facingAway && player.Velocity.y < 200f && (bool)JumpBuffer.GetValue(player) &&
+                        (FrameTiming.FramesUntilPu(phase, fps, scale) > 1 || side * _simulation.StudioStickX < 0);
+                    float brake = player.runSpeed * 10 / Math.Max(1, _job.Parameters.FramesToTopSpeed);
+                    if (pending || facingAway && Math.Abs(player.Velocity.x) < brake && (preserveAscent || player.Velocity.y < 200f))
+                    {
+                        var entry = pending ? ClimbEntry.JumpBuffered :
+                            side * _simulation.StudioStickX > 0 ? ClimbEntry.TurningIn : ClimbEntry.Aligned;
+                        var goal = WallclipGoal();
+                        float rise = goal.DistanceX <= goal.Radius + _job.HalfWidth ? goal.Rise - goal.Radius : 0;
+                        trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.Climb(side, player.MoveAxis.y,
+                            heldJump, fps, phase, scale, player.Velocity.y, player.jumpForce, gravity, framesRemaining,
+                            entry, rise));
+                    }
+                }
                 if (justJumped && player.Velocity.y > 0)
                 {
                     var reclips = ReclipInputs(side, player.MoveAxis.y, heldJump, framesRemaining).ToList();
@@ -177,7 +198,31 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
             if (approachGap > 28f && upwardSpeed > 100 && framesRemaining >= 8)
             {
                 float lift = Math.Min(72f, apex);
-                approachGap = Math.Min(approachGap, Math.Min(WallAt(lift * .55f, 100f), WallAt(lift, 100f)));
+                var middle = TraceWall(lift * .55f, 100f);
+                var high = TraceWall(lift, 100f);
+                var overhead = middle.collider != null && (high.collider == null || middle.distance <= high.distance) ? middle : high;
+                if (overhead.collider != null)
+                {
+                    approachGap = Math.Min(approachGap, overhead.distance);
+                    // The player's back can already be aligned just BELOW the
+                    // wall. Offer the linked climb now, before beam pruning
+                    // discards this approach. Reuse the two existing rays.
+                    if (overhead.distance > 0 && overhead.distance <= 25f && side * overhead.normal.x <= -.99f &&
+                        player.facingRight != (side > 0) && !player.OnWall && heldJump &&
+                        upwardSpeed > 200 && upwardSpeed < 580 && (bool)NormalJump.GetValue(player) &&
+                        Math.Abs(player.Velocity.x) < player.runSpeed * 10 / Math.Max(1, _job.Parameters.FramesToTopSpeed) &&
+                        (overhead.collider.attachedRigidbody == null || overhead.collider.attachedRigidbody.bodyType == RigidbodyType2D.Static))
+                    {
+                        var goal = WallclipGoal();
+                        if (goal.DistanceX <= goal.Radius + _job.HalfWidth && goal.Rise > goal.Radius + apex)
+                        {
+                            trials ??= new List<FrameInput[]>();
+                            trials.AddRange(Igtap.Tas.Core.Search.WallclipInputs.Climb(side, player.MoveAxis.y,
+                                heldJump, fps, phase, scale, upwardSpeed, player.jumpForce, gravity, framesRemaining,
+                                ClimbEntry.Aligned, goal.Rise - goal.Radius, approaching: true));
+                        }
+                    }
+                }
             }
             if (float.IsPositiveInfinity(approachGap)) continue;
             int approachTravel = (int)Math.Ceiling(Math.Max(0, approachGap - 24f) / progressPerPu);
@@ -191,22 +236,26 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         return trials?.ToArray() ?? Array.Empty<FrameInput[]>();
     }
 
-    private void ConsiderWallclipTime(float ascent, float jumpForce, float gravity, float lateralRange)
+    private (int Index, float DistanceX, float Rise, float Radius) WallclipGoal()
     {
         int checkpoint = Math.Max(State.Checkpoint, _simulation.StudioCheckpoint);
         var options = _job.Options;
-        var points = options.Checkpoints;
-        if (checkpoint >= Math.Max(1, points.Length)) return;
-        var goal = points.Length == 0 ? null : points[checkpoint];
+        if (checkpoint >= Math.Max(1, options.Checkpoints.Length)) return default;
+        var goal = options.Checkpoints.Length == 0 ? null : options.Checkpoints[checkpoint];
         var position = WorldPosition();
-        float riseNeeded = (goal?.Y ?? options.GoalY) - position.Y;
-        float radius = goal?.Radius ?? options.GoalRadius;
+        return (checkpoint, Math.Abs((goal?.X ?? options.GoalX) - position.X),
+            (goal?.Y ?? options.GoalY) - position.Y, goal?.Radius ?? options.GoalRadius);
+    }
+
+    private void ConsiderWallclipTime(float ascent, float jumpForce, float gravity, float lateralRange)
+    {
+        var goal = WallclipGoal();
         // The native wall rays already found a face reachable by a real
         // turn-and-jump trial. Estimate whether it can help at this point.
         float jumpRise = jumpForce * jumpForce * FrameTiming.NativePuSeconds / (2 * gravity);
-        if (riseNeeded > 0 && riseNeeded <= ascent + 2 * jumpRise + radius &&
-            Math.Abs((goal?.X ?? options.GoalX) - position.X) <= lateralRange + radius)
-            _job.WallclipTime.Consider(checkpoint);
+        if (goal.Rise > 0 && goal.Rise <= ascent + 2 * jumpRise + goal.Radius &&
+            goal.DistanceX <= lateralRange + goal.Radius)
+            _job.WallclipTime.Consider(goal.Index);
     }
 
     private IEnumerable<FrameInput[]> ReclipInputs(int side, float y, bool heldJump, int remaining, bool turnOnTakeoff = false)
@@ -396,6 +445,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
             WallJumpUnlocked=p.wallJumpUnlocked,WallJumps=p.wallJumpsLeft,CanHyper=(bool)CanHyper.GetValue(p)});
     }
     internal int NativePhysicsResiduals {get;private set;}
+    internal int RenderRoundingSamples {get;private set;}
     internal int RecoveredContactSamples {get;private set;}
     internal int AdditionalVelocityResiduals {get;private set;}
     public SearchCacheStatistics CacheStatistics => new SearchCacheStatistics(_cacheHits,_cacheReplays,_replayFrames,_cacheBytes,_replayPus);
@@ -408,10 +458,19 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         var validator=new NativePrefixValidator(prefix.Samples,customMap);
         void Match(SimulationSample actual)
         {
+            var parent = _simulation.Player.transform.parent?.position ?? default;
             validator.Match(actual,-50f*UnityEngine.Time.fixedDeltaTime*_simulation.Player.gravity,
-                _simulation.Physics.PlayerTouch.Ceiling || _simulation.Player.onGround);
+                _simulation.Physics.PlayerTouch.Ceiling || _simulation.Player.onGround,
+                new MotionVector(parent.x, parent.y), _simulation.StudioInterpolation);
         }
-        Match(EngineFixture.Sample(_simulation,0,0,"start",prefix.CaptureOrbs,prefix.CaptureMovers,prefix.CaptureSprings,prefix.CaptureUpgrades,prefix.CaptureAllUpgradeBoxes));
+        var initial = EngineFixture.Sample(_simulation,0,0,"start",prefix.CaptureOrbs,prefix.CaptureMovers,prefix.CaptureSprings,prefix.CaptureUpgrades,prefix.CaptureAllUpgradeBoxes);
+        try { Match(initial); }
+        catch (InvalidDataException error) when (prefix.StartFrame > 0 && prefix.Inputs.Count == 0)
+        {
+            string field = prefix.Samples[0].Fields.FirstOrDefault(p => !initial.Fields.TryGetValue(p.Key, out string value) ||
+                !CustomMapPhysics.Matches(p.Key, p.Value, value, customMap)).Key;
+            throw new InvalidDataException($"Could not import the paused snapshot at frame {prefix.StartFrame} ({field ?? "sample structure"}).", error);
+        }
         int frame=0;
         _simulation.StudioSample=(pu,phase) => { if(phase=="frame-end") Match(EngineFixture.Sample(_simulation,frame,pu,phase,prefix.CaptureOrbs,prefix.CaptureMovers,prefix.CaptureSprings,prefix.CaptureUpgrades,prefix.CaptureAllUpgradeBoxes)); };
         try
@@ -427,6 +486,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         validator.Complete();
         _simulation.ConfigureStudioEndPacing(prefix.AdvanceMode=="continuous");
         NativePhysicsResiduals=validator.PhysicsResiduals;
+        RenderRoundingSamples=validator.RenderRoundingSamples;
         RecoveredContactSamples=validator.RecoveredContactSamples;
         AdditionalVelocityResiduals=validator.AdditionalVelocityResiduals;
         using(var world=JsonDocument.Parse(File.ReadAllText(Path.Combine(directory,"world.json")))) _simulation.ConfigureStudioSearchGuards(world.RootElement,prefix.CaptureSprings,prefix.CaptureUpgrades);

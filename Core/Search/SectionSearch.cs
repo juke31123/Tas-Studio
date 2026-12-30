@@ -27,6 +27,7 @@ namespace Igtap.Tas.Core.Search
             internal Node End;
             internal FrameInput[] Inputs;
             internal MotionVector[] Path;
+            internal RouteCrossings Crossings;
             internal Node[] Nodes;
             internal (int Start, int Length)[] Holds;
         }
@@ -119,6 +120,13 @@ namespace Igtap.Tas.Core.Search
                         Batch batch = null;
                         _workers.Run(0, worker => batch = Evaluate(worker, new Candidate { Inputs = seed, Resume = _root }, true));
                         Consume(batch);
+                        if (_job.CrossingSeeds?.Count > 0 && !Stop())
+                        {
+                            var cuts = _job.CrossingSeeds.Select(rows => new Candidate {
+                                Inputs = FilterSeed(rows, _options.Abilities), Resume = _root, Splice = rows.Length < seed.Length
+                            }).ToList();
+                            EvaluateRefinements(cuts);
+                        }
                     }
                     Publish(false);
                     if (_best != null && !Stop()) Refine();
@@ -348,6 +356,11 @@ namespace Igtap.Tas.Core.Search
                 }
                 if (candidates.Count == 0) { _refinementStalls += 4; return false; }
                 var before = _best;
+                EvaluateRefinements(candidates);
+                _refinementStalls = !ReferenceEquals(_best, before) ? 0 : _refinementStalls + candidates.Count; return true;
+            }
+            private void EvaluateRefinements(List<Candidate> candidates)
+            {
                 var groups = Partition(candidates.Select(c => c.Resume ?? _root).ToList()); var output = new Batch[candidates.Count];
                 _result.StolenTasks += _workers.RunTasks(groups,_options.ExperimentalWorkStealing,(worker,index) => {
                     if (!Stop()) output[index] = Evaluate(worker, candidates[index], false);
@@ -359,7 +372,6 @@ namespace Igtap.Tas.Core.Search
                     _result.WorkerTasks++;
                     Consume(output[i]);
                 }
-                _refinementStalls = !ReferenceEquals(_best, before) ? 0 : _refinementStalls + candidates.Count; return true;
             }
             private void Explore()
             {
@@ -482,7 +494,7 @@ namespace Igtap.Tas.Core.Search
             return new Route { End = end, Inputs = inputs, Path = path, Nodes = nodes.ToArray() };
         }
         private static bool SameRow(FrameInput a, FrameInput b) => a.X == b.X && a.Y == b.Y && a.Held == b.Held && a.ExactEdges == b.ExactEdges && a.Press == b.Press && a.Release == b.Release;
-        private static bool SameRows(FrameInput[] a, FrameInput[] b)
+        internal static bool SameRows(FrameInput[] a, FrameInput[] b)
         { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (!SameRow(a[i], b[i])) return false; return true; }
     }
 }

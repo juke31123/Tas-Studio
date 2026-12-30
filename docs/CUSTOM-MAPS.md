@@ -79,17 +79,41 @@ transitions still need separate simulation and validation. Contact with an
 unsupported mechanic stops that search branch. Manual recording and playback
 execute Navigator's own mechanics.
 
-Rebuilt tile contacts can leave small differences between Unity's native Box2D
-and the external physics backend. For custom-map search-prefix reconstruction,
+When a player turns into a wall, the hitbox can touch two polygons of the same
+static composite collider. One contact may be on an internal diagonal shared
+by the polygons. Native replays showed that either face can resolve first.
+Resolving the diagonal first can add upward speed and change whether a jump
+is available. Starting with 0.22.16, the simulator reverses the order in which
+the physics solver visits the pair when their normals are nearly parallel
+and one face is a shared edge. A deeper turn can reach a third polygon along
+a second shared edge. The simulator reverses that connected group as well.
+Larger groups and unrelated contacts keep their original order. This follows
+the observed order on both walls during input reconstruction and search.
+Both contacts and the game's callback order are preserved.
+
+Starting with 0.22.14, Path finder captures the paused world, including the
+loaded map and its revision. An earlier tile collision cannot block a new search
+through accumulated differences between Unity and the external physics backend.
+The game still verifies proposed routes before acceptance.
+
+For older exported jobs that reconstruct the custom-map input prefix,
 body position/velocity differences up to **0.0001** world units are allowed.
 Version 0.19.2 corrects custom-map contact visitation order. It also permits one
 specific transient during prefix reconstruction: a solid contact clearing the
 internal vertical velocity to zero instead of leaving one gravity step. This
 must resolve by the next PU, with no recent jump or vertical momentum. The
 almost-zero vertical body-velocity remainder at these contacts has a separate
-intermediate limit of **0.001**; this does not increase the position limit.
+intermediate limit of **0.001**. The position limit stays the same.
+
+On custom maps far from the world origin, a tiny body residual can round to
+different rendered positions. Path finder checks both positions by interpolating
+each pair of physics poses and applying the player parent's offset. Both must
+reproduce the observed render values exactly. The difference must be one
+local floating-point step, at most **1/256** unit, and clear on the next frame.
+The search report counts these frames separately.
+
 The final search-start witness uses the normal checks, including the original
-**0.0001** body limit and exact internal movement fields. No witnessed values are
+**0.0001** body limit and exact render and internal movement fields. No witnessed values are
 written into the simulation to force agreement. Persistent differences, other
 movement changes, RNG, currencies, flags and clocks still reject preparation.
 Built-in prefixes retain their exact checks. The search report counts recovered

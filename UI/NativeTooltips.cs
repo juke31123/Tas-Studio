@@ -21,6 +21,11 @@ namespace Igtap.Tas.UI
         [StructLayout(LayoutKind.Sequential)]
         private struct CommonControls { public uint Size, Classes; }
         [DllImport("comctl32.dll")] private static extern bool InitCommonControlsEx(ref CommonControls controls);
+        internal static bool InitializeBars()
+        {
+            var common = new CommonControls { Size = (uint)Marshal.SizeOf<CommonControls>(), Classes = 0x0004 };
+            return InitCommonControlsEx(ref common);
+        }
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
         private static extern IntPtr ToolMessage(IntPtr hwnd, uint message, IntPtr value, ref Tool tool);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out N.Point point);
@@ -36,8 +41,7 @@ namespace Igtap.Tas.UI
         public NativeTooltips(IntPtr owner, Dictionary<int, IntPtr> controls, params (int Id, string Help)[] descriptions)
         {
             _owner = owner;
-            var common = new CommonControls { Size = (uint)Marshal.SizeOf<CommonControls>(), Classes = 0x0004 };
-            if (!InitCommonControlsEx(ref common)) return;
+            if (!InitializeBars()) return;
             _popup = N.CreateWindowEx(0x08000008, "tooltips_class32", null, 0x80000003, 0, 0, 0, 0,
                 owner, IntPtr.Zero, N.GetModuleHandle(null), IntPtr.Zero);
             if (_popup == IntPtr.Zero) return;

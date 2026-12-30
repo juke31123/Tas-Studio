@@ -22,6 +22,7 @@ namespace Igtap.Tas.Core
 
     public sealed class StateProbe
     {
+        [Newtonsoft.Json.JsonIgnore] public MotionVector? MapPosition;
         public float X, Y, VelocityX, VelocityY, MomentumX, MomentumY;
         public float RenderX, RenderY, BodyVelocityX, BodyVelocityY;
         public bool Grounded, OnWall, Dashing, FacingRight;
@@ -34,6 +35,7 @@ namespace Igtap.Tas.Core
 
     public sealed class MovieFrame
     {
+        [Newtonsoft.Json.JsonIgnore] public Search.RouteSample? MapSample;
         public FrameInput Input;
         // Null means the frame has been authored/edited and is not yet verified.
         public StateProbe Expected;
@@ -70,6 +72,7 @@ namespace Igtap.Tas.Core
         public List<int> WarmupFixedTicks = new List<int>();
         public int Rerecords;
         public StateProbe StartState;
+        [Newtonsoft.Json.JsonIgnore] public Search.RouteSample? MapStart;
         public WorldWitness StartWorld;
         public bool AtomDoorPresent;
         public int AtomDoorValue;
@@ -81,7 +84,7 @@ namespace Igtap.Tas.Core
         public Movie CopyForEdit()
         {
             var copy = (Movie)MemberwiseClone();
-            copy.Frames = Frames.ConvertAll(f => new MovieFrame { Input = f.Input, Expected = f.Expected,
+            copy.Frames = Frames.ConvertAll(f => new MovieFrame { Input = f.Input, Expected = f.Expected, MapSample = f.MapSample,
                 FixedTicks = f.FixedTicks, PreviousFixedTicks = f.PreviousFixedTicks, PuPhase = f.PuPhase, World = f.World });
             copy.WarmupFixedTicks = new List<int>(WarmupFixedTicks);
             copy.StartSetup = StartSetup?.Clone();

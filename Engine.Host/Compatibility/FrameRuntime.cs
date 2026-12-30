@@ -56,6 +56,7 @@ namespace IGTAP.EngineSim
         private Rigidbody2D _studioRenderBody;
         public double StudioNativeTime => _studioNativeClock.Time;
         public double StudioNativeFixedTime => _studioNativeClock.FixedTime;
+        public float StudioInterpolation => _studioNativeClock.Interpolation;
         public long StudioCaptureTicks => _studioNativeClock.CaptureTicks;
         public void ConfigureStudioEndPacing(bool prepared) => _studioContinuous=prepared;
         public long StudioPreparedCaptureTicks()
@@ -83,10 +84,25 @@ namespace IGTAP.EngineSim
         }
         public double StudioPhase => _studioPhase;
         public int StudioHeldButtons => _studioInput.Held;
+        public float StudioStickX => _studioInput.X;
         public Action<int, string> StudioSample;
         public Action StudioAfterMovement;
         public void ConfigureStudioInterpolation(bool valid)
-        { _studioInterpolate=valid; for(int i=0; i<_studioMovers.Length; i++) _studioMovers[i].Interpolate=valid; }
+        {
+            _studioInterpolate = RestorePlayerInterpolation(valid, BodyPosition(), ref _stepFrom, ref _stepTo);
+            for (int i = 0; i < _studioMovers.Length; i++) _studioMovers[i].Interpolate = valid;
+        }
+
+        public static bool RestorePlayerInterpolation(bool valid, Vector3 body, ref Vector3 from, ref Vector3 to)
+        {
+            // A step-up can write the Transform after the last PU. Unity syncs
+            // that write while paused, before the next input. Both saved PU
+            // endpoints then belong to the old pose. Compare body to body,
+            // never to the rendered position (which normally lags behind).
+            if (valid && body.x == to.x && body.y == to.y) return true;
+            from = to = body;
+            return false;
+        }
 
         public void ConfigureStudioFrames(int fps, double phase, StudioInput previous, double nativeTime, double nativeFixedTime, long captureTicks, bool continuous)
         {
@@ -278,8 +294,7 @@ namespace IGTAP.EngineSim
             StudioSample?.Invoke(pus, "frame-end");
             return pus;
         }
-        private static float Blend(float from, float to, float alpha)
-        { alpha = Math.Clamp(alpha, 0f, 1f); float left = (1f - alpha) * from; float right = alpha * to; return left + right; }
+        private static float Blend(float from, float to, float alpha) => NativeFrameClock.Blend(from, to, alpha);
         public StudioSnapshot CaptureStudioState() => new StudioSnapshot { Owner = this, World = Capture(_studioFrame),
             Scheduled = _studioScheduler.Capture(), Input = _studioInput, Phase = _studioPhase, Time = _studioTime,
             Scale = _studioScale, EndPacing = _studioContinuous, Frame = _studioFrame, Pus = _studioPus, NativeClock = _studioNativeClock,

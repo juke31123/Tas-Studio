@@ -85,9 +85,23 @@ diagnostic check, never a replacement for native candidate verification.
 - Both search strategies use worker-owned worlds and bounded local snapshot
   caches. Shared beam nodes contain immutable input histories, never another
   worker's Unity/shim objects or snapshots.
-- Every worker reconstructs the native bootstrap and unchanged input prefix,
-  comparing all captured frame-end fields before evaluating candidates. Jobs
-  bind the trace, start, geometry and animation files by SHA-256.
+- Each new search exports one native sample at the requested frame and zero
+  prefix inputs. Workers check the paused state, previous input edges and PU
+  phase before evaluating candidates. Older jobs retain complete prefix checks.
+  Jobs bind the trace, start, geometry and animation files by SHA-256.
+  Run `Test-Simulator.ps1 -ReplayOnly -ContinueEditing -CursorSearch` with
+  `-ReferenceTasPath` and `-EngineHostPath` to test both the live cursor and
+  an earlier frame, candidate verification and return to recording.
+- After a step-up, Unity can synchronize a Transform write after the last PU.
+  Import the current body pose as both interpolation endpoints if the old
+  segment ends elsewhere. Preserve ordinary render lag and mover interpolation.
+- For a saved search job, use `Test-Simulator.ps1 -ReplayOnly -CandidateJob <folder>`
+  with `-ReferenceTasPath <folder>\original.tas.json`. The probe checks the job
+  and prefix identities, then replays the submitted inputs on a copy.
+  Compare `candidate-frames.json` with `result.json` by offset from Start frame.
+  The first sample is the boundary before the first new input. The replay report
+  tracks playback completion, so also check the player’s alive flag and checkpoint
+  visits. This diagnostic never approves a candidate.
 - Refill-orb cooldown, usability, upgrade sequence and dash/jump refill flags
   are compared directly. Active cooldowns participate in branch restore checks.
 - Platform reset iterators still waiting at bootstrap are observed without
@@ -355,8 +369,8 @@ they are not a brute-force candidates-per-second claim.
 The latest geometry export recovers **445 inactive shapes**, with **18/18** active
 native geometry comparisons exact and no failed bakes. Coverage entries dropped
 from 440 to **1**, the native contact/coroutine boundary. This does not certify
-arbitrary mid-run snapshots or the entire world. Search reconstructs from frame
-zero and verifies the prefix on every worker instead of loading a player-only snapshot.
+arbitrary mid-run snapshots or the entire world. These historical checks used
+full input replay on every worker. Current jobs use the paused world snapshot.
 
 Both native chain and beam searches starting at frame 100 found a 30-frame
 candidate, passed real in-game verification and staged only a draft. The original

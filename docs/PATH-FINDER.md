@@ -6,6 +6,27 @@ and CPU and GPU settings. **Results** shows progress and copyable search details
 The search and verification buttons are available from every page. Hover over
 a control for an explanation.
 
+## Checkpoint map and timeline
+
+**Save map...** writes a named `.tasmap` file with the ordered checkpoints,
+their radii, the finish and forbidden zones. The default folder is
+`Tas.Studio/data/checkpoint-maps`. Pause a TAS on the same course or custom
+map revision, then use **Load map...** to replace the current layout. Loading
+clears the previous search results. The movie and search settings stay intact.
+
+The blue line shows the recorded path through the search start. The selected
+prediction continues in green for the winner or teal for an alternative.
+**Fit full path** includes the entire recording. **Fit goals** focuses on
+the current section. Drag the slider or focus it and use the arrow keys to
+inspect a frame. The white ring follows the player and the rest of the path
+fades. The slider never moves the game, changes inputs or starts a replay.
+
+**Jump / clip markers** shows yellow takeoffs and pink rings for likely
+wallclips. A ring marks the airborne turn into a wall when a jump follows
+within two physics updates without spending an air or wall jump. These are
+visual estimates. Use replay to confirm the movement. The recorded positions
+are collected in memory during recording or playback and stay out of TAS files.
+
 ## Replay a selected route
 
 When the search finishes, select a route in **Results** or on the
@@ -18,10 +39,28 @@ TAS. Applying a route still requires **Verify in game**.
 ## Improve Run
 
 When a search finishes, select a run on **Results** or the **Checkpoint map**
-and click **Improve Run**. Choose Beam or Wave and set the time budget in
-**Search setup**. The new pass starts from the selected inputs and uses one
+and set **Improve (s)** beside **Improve Run**. The two windows share this
+timer. Its default is 30 seconds. Set it to 1–86,400 seconds between passes
+without running the full search again. Choose Beam or Wave in **Search setup**.
+The regular search timer stays unchanged. Each pass uses the selected inputs and one
 budget across the full checkpoint route, including routes found with separate
 checkpoint budgets. Keep the original start, frame limits, and movement options.
+
+Turn on **Avoid crossings** beside **Improve Run** in either window to try
+shortcuts where the selected section crosses itself. The setting starts off.
+You can change it between passes without restarting the search. Beam and Wave
+try removing the inputs inside loops and adjusting the timing at the join.
+When a loop includes a checkpoint, they try steering changes instead. Beam
+also targets some later edits near crossings on its current best routes.
+They simulate the resulting inputs with the same checkpoints, forbidden zones,
+and movement rules. The recorded path before the search start stays untouched.
+
+Results show detected self-crossings in the selection and the winning route,
+plus the number of initial loop edits proposed. Standing still, turning back along a
+line, and touching a path without crossing it do not count. A partial scan
+indicates that the route reached the analysis limit. The solver tries the
+longest loops without checkpoints first. Faster finishes take priority. Among equally fast new
+finishes kept for preview, fewer crossings win. Required crossings are allowed.
 
 Results compare the selected and candidate lengths in TAS frames and seconds.
 A completed selection is retained when the pass finds no faster route. Faster
@@ -56,8 +95,9 @@ See [upgrade-box coverage](UPGRADE-BOXES.md).
 ## Ability controls
 
 The Path finder window shows unlocks and dash and air-jump capacity at the
-selected start frame. If that frame differs from the current TAS cursor, the
-game reconstructs it when you start the search.
+selected start frame. **Start frame** follows the paused TAS cursor by default.
+Type an earlier frame to pin it, or click **Use current TAS frame** to follow
+the cursor again.
 
 The **Allowed abilities** checkboxes under **Advanced options** include Omni dash, Block swap, Refill
 orbs, and Zippers alongside the basic movement controls. Set initial unlocks
@@ -87,6 +127,19 @@ first, including a turn-out one input frame earlier when the first jump still
 works. The game-code simulator decides whether either jump succeeds. Routes
 contain ordinary stick and jump inputs and go through in-game verification.
 
+For double wallclips, both searches also try steering away on the last input
+frame before the first jump PU, then centering the stick while rising. They
+try several heights for the return turn. Releasing Jump on that turn and
+pressing it again before the following PU can trigger another normal jump.
+For a high checkpoint beside the wall, the solver also tries splitting the
+climb evenly between the two jumps. When the player rises just below a static
+wall with their back aligned, both solvers can plan the double clip before
+reaching the wall. The timing accounts for height gained on approach.
+A search starting midway through the
+ascent can try the second jump on its own. These trials work on either side
+and use the TAS frame rate. When multiple PUs share an input frame, the
+existing short-turn trials remain available.
+
 The checkbox adds targeted trials. With it off, search still uses the standard
 game physics and can encounter a wallclip through ordinary inputs. Exhaustive
 input-chain mode evaluates the specific inputs and hold lengths you supply.
@@ -104,7 +157,7 @@ captures the currently loaded collider outlines; this is a frozen planning map,
 not a prediction of future moving objects. Blue outlines are solids, red are
 hazards and amber marks other interactions. The player is the cross. The map
 keeps those outlines visible during search preparation and updates them from
-the reconstructed start state when the search begins.
+the selected start state when the search begins.
 
 Select a search route on the right to draw its trajectory. The winner appears
 first, followed by routes ranked by checkpoints reached and closest distance
@@ -251,13 +304,26 @@ development. Selecting the archive option never silently falls back to beam.
    budget, workers and allowed abilities.
 3. Optionally enable a frame target/allowance, per-checkpoint time and lookahead.
    Scroll the window when its lower controls do not fit the display.
-4. Click **Start search**. If necessary, the mod reconstructs the selected start
-   using the original movie prefix. The game then stays paused while the external
-   worker searches. Existing future inputs remain available as a seed and backup.
-5. A candidate is **unverified**. Click **Verify in game** to replay the
+4. Click **Start search**. Path finder captures the current paused game directly.
+   If you chose an earlier frame, IGTAP first replays to that frame once.
+   Keep the TAS paused on a live gameplay frame outside hitstop and the game's
+   pause menu. The external worker starts at the snapshot. It skips simulation of
+   earlier inputs and can use existing future inputs as a seed.
+5. A candidate is **unverified**. The map and search results show predictions.
+   **Replay selected route** also works for partial routes. Results and the map
+   show how many checkpoints the player reached in IGTAP alongside the prediction.
+   The counter stops at the first death, even if the player respawns. Completed
+   previews write `replay-<route number>.json` in the search folder.
+   A preview never authorizes a replacement.
+
+   Click **Verify in game** to replay the
    original prefix and candidate at the movie FPS. The native player must reach
    the goal alive; observed resource consumption also rejects disabled air-jump,
    wall-jump or dash use. The temporary verification movie cannot overwrite the TAS.
+   If a route fails, the result shows the first observed death and the first input
+   frame where either position coordinate differed by more than 0.01 world units,
+   when available. The job's `verification.json` includes the predicted and actual
+   positions. Small position differences alone do not reject a route.
 6. **Use verified route** stages the replacement from Start frame onward.
    **Save edits** in the Frame Editor applies it, removes the old suffix, rebuilds
    the changed recording and saves it. Undo/Redo and draft recovery remain available.
@@ -395,9 +461,10 @@ job repeatedly has no candidate or fails native verification, it may be outside
 the initial model's coverage rather than an impossible route.
 
 The optional game-code backend executes the installed game's retargeted movement
-code with its frame/PU clock and Box2D world. It reconstructs and compares the
-native input prefix on every worker, then searches in worker-owned worlds outside
-the game. Chain and beam searches across a tested refill interaction have passed
+code with its frame/PU clock and Box2D world. Each worker checks the imported
+state against one native sample at the selected frame. Old jobs with a complete
+input history still check their recorded prefix. Saved TAS files need no conversion.
+Chain and beam searches across a tested refill interaction have passed
 native verification. Test30 zipper rides now pass full state comparison, branch
 restores, two-worker checks and native chain/beam candidate verification. The
 tested `zipMover` type is enabled. Spring contacts now require spring-state
@@ -407,8 +474,8 @@ and unrepresented geometry remain guarded. Already-active contacts are checked
 when search starts. Every new search export includes mover, spring and local
 CashPerLoop purchase state.
 It is still experimental and does not certify all game
-behaviour or glitches. An invalid registration or rejected prefix reports an
-error rather than silently substituting the approximate model.
+behaviour or glitches. A failed snapshot import or invalid registration stops the
+search and reports the reason.
 
 ## Validation
 

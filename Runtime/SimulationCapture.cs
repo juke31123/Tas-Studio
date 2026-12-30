@@ -112,6 +112,17 @@ namespace Igtap.Tas.Runtime
             using(session.Profiler.Measure(ProfileSection.CaptureWrite))capture.Write(directory);
             return directory;
         }
+        // Both workers can start between physics updates. Preserve the last
+        // input edges and native timer deadlines without rounding to whole PUs.
+        internal static Snapshot CaptureForWorker(TasSession session)
+        {
+            var snapshot = Capture(session);
+            snapshot.Start["previewInvokes"] = new JArray(session.MovementTimers.NativeDeadlines(session.ScaledNow)
+                .Where(t => ReferenceEquals(t.Owner, session.Adapter.Player)).Select(t => new JObject {
+                    ["method"] = t.Method, ["seconds"] = t.Remaining, ["fixed"] = t.FixedOrigin }));
+            snapshot.Trace.AdvanceMode = "before-pacing";
+            return snapshot;
+        }
         internal static Snapshot Capture(TasSession session)
         {
             if (!session.Active || !session.Frozen || session.WaitingForLoad || !session.Adapter.IsAlive || session.HasPendingEdits)
@@ -306,7 +317,7 @@ namespace Igtap.Tas.Runtime
             else coverage.Add("Native interpolation history is not available at this capture boundary.");
             foreach (var method in new[] { "cancelDashBuffer", "cancelJumpBuffer", "cancelJumpCutBuffer", "endRecentJump", "reEnableNormalCollider", "deathRespawn", "cancelSpringCutscene" })
                 if (session.MovementTimers.Contains(p, method)) coverage.Add("Pending native Invoke must be reconstructed: Movement." + method);
-            coverage.Add("Native contact caches and running coroutines are not exported; this development capture needs prefix reconstruction validation.");
+            coverage.Add("Native physics contact caches and some running coroutines are unavailable. Verify candidate inputs in game.");
             if (randomBefore!=JsonUtility.ToJson(UnityEngine.Random.state)) throw new InvalidOperationException("Geometry inspection changed the live random state.");
             var previous = session.CurrentInput;
             if (!previous.ExactEdges)

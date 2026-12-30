@@ -3,14 +3,14 @@
 The portable release includes the external game-code simulator. Its game code
 is prepared from the player's installed game on first search, without requiring
 Git, an SDK or a separate .NET installation. It supports beam and input-chain searches and
-Wave search, with verified native prefixes and tested refill,
+Wave search, with paused game snapshots and tested refill,
 zipper and spring interactions. Recorder ZIPs have a variable-timing replay importer.
 See [section-search release scope](docs/SECTION-SEARCH-RELEASE.md) and
 [simulator development](docs/SIMULATOR-DEVELOPMENT.md).
 
 TAS authoring tools for **IGTAP: an Incremental Game That's Also a Platformer**, using the Recharge mod loader.
 
-Author: **Juke**. Current version: **0.22.10**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
+Author: **Juke**. Current version: **0.23.1**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
 
 ## Features
 

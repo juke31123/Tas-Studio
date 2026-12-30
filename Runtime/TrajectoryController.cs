@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Igtap.Tas.Core;
@@ -62,7 +61,7 @@ namespace Igtap.Tas.Runtime
             if (!enabled)
             {
                 Stop(); _refreshRequired = false; Status = "Trajectory preview off.";
-                if (_history && _session.PathFinder?.Busy != true) SimulationCapture.CollectHistory = false;
+                if (_history) SimulationCapture.CollectHistory = false;
                 _history = false;
             }
             else
@@ -157,13 +156,7 @@ namespace Igtap.Tas.Runtime
             var run = new Run { Directory = Path.Combine(_root, Guid.NewGuid().ToString("N")) };
             _run = run; _lastFrame = -1;
             _journal = new TrajectoryJournal();
-            var capture=SimulationCapture.Capture(_session);
-            // A current-frame snapshot also needs the exact remaining native
-            // Invoke deadlines. Do not quantize these to 50 Hz scheduler ticks.
-            capture.Start["previewInvokes"] = new JArray(_session.MovementTimers.NativeDeadlines(_session.ScaledNow)
-                .Where(t => ReferenceEquals(t.Owner, _session.Adapter.Player)).Select(t => new JObject {
-                    ["method"] = t.Method, ["seconds"] = t.Remaining, ["fixed"] = t.FixedOrigin }));
-            capture.Trace.AdvanceMode = "before-pacing";run.Capture=capture;
+            run.Capture=SimulationCapture.CaptureForWorker(_session);
             run.Started = true; Task.Run(() => Worker(run));
         }
         private void Worker(Run run)
@@ -259,7 +252,7 @@ namespace Igtap.Tas.Runtime
         public void Dispose()
         {
             Enabled = false; Stop();
-            if (_history && _session.PathFinder?.Busy != true) SimulationCapture.CollectHistory = false;
+            if (_history) SimulationCapture.CollectHistory = false;
             _history = false;
         }
     }

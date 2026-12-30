@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Igtap.Tas.Core;
 using Igtap.Tas.Core.Search;
-using Igtap.Tas.Core.Simulation;
 
 namespace Igtap.Tas.Runtime
 {
@@ -18,11 +17,14 @@ namespace Igtap.Tas.Runtime
         private string _directory, _sourceHash;
         private string _workerError="";
         private CheckpointRoute _verificationRoute;
-        private int _verifiedCheckpoint;
+        private VerificationDiagnostics _diagnostics;
+        private int _replayIndex;
+        private int NativeCheckpoints => _diagnostics.CheckpointsReached;
         private MotionVector? _verificationPosition;
         public SearchBody[] MapGeometry {get;private set;}=Array.Empty<SearchBody>();
         public int MapRevision {get;private set;}
         public MotionVector MapPlayer {get;private set;}
+        public RouteTimeline Recorded { get; private set; } = RouteTimeline.Empty;
         public string MapKey {get;private set;}="";
         public string ResultMapKey { get; private set; } = "";
         public bool ReconstructingMap => _preparing || _verifying || _replayingRoute || _session.SearchPreview;
@@ -42,6 +44,7 @@ namespace Igtap.Tas.Runtime
         {
             MapGeometry = geometry;
             MapPlayer = _session.Adapter.SearchWorldPosition();
+            Recorded = RouteTimeline.Recorded(_session.Movie, _session.Cursor);
             MapKey = _session.Adapter.LoadedMapKey;
             MapRevision++;
         }
@@ -72,9 +75,7 @@ namespace Igtap.Tas.Runtime
         private bool _trackingResources;
         private AbilityResources _resources;
         private string _policyFailure;
-        private IEngineSearchCapture _engineCapture;
-        private SimulationTrace _enginePrefix;
-        private bool _useEngine, _engineBootstrap;
+        private bool _useEngine;
         private string _engineHostError;
         private EngineHostPackage _portableHost;
         private Task<string> _setup;
@@ -93,6 +94,21 @@ namespace Igtap.Tas.Runtime
             !_session.HasPendingEdits && (_session.SearchPreview || _session.CanEditTimeline) &&
             _source != null && Job != null && Result.Finished && Result.JobId == Job.Id;
         public string RouteReplayStatus { get; private set; } = "";
+        public int ImprovementSeconds { get; private set; } = 30;
+        public bool AvoidCrossings { get; private set; }
+        public string LayoutDirectory { get; }
+        public string LayoutMap => CheckpointLayout.Identity(_session.RunStartSetup, _session.Movie?.Scene);
+        public void LoadLayout(string map, SearchOptions layout)
+        {
+            if (Busy || _session.SearchPreview || !_session.Frozen || !_session.Active)
+                throw new InvalidOperationException("Pause the TAS and finish the active preview before loading a checkpoint map.");
+            _session.Adapter.ValidateLoadedMap(_session.RunStartSetup, true);
+            var next = CheckpointLayout.Capture(map, layout).Apply(LayoutMap, Options);
+            Options = next;
+            _verified = false;
+            Result = new SearchResult { Status = "Checkpoint map loaded", CheckpointCount = next.Checkpoints.Length,
+                Message = "Start a new search to use these checkpoints and forbidden zones." };
+        }
         public bool ImprovingRoute => Job?.ImproveRoute == true && Result.JobId == Job.Id;
         public bool GpuSupported => _gpu.Supported;
         internal bool GpuCheckPending => _gpu.Pending;
@@ -102,6 +118,7 @@ namespace Igtap.Tas.Runtime
         public PathFinderController(TasSession session, string root)
         {
             _session = session; _root = Path.Combine(root, "search");
+            LayoutDirectory = Path.Combine(root, "checkpoint-maps");
             Directory.CreateDirectory(_root);
             WorkerPath = Path.Combine(Path.GetDirectoryName(typeof(PathFinderController).Assembly.Location), "Solver", "TasStudio.Solver.exe");
             try {
@@ -167,11 +184,20 @@ namespace Igtap.Tas.Runtime
                     Message = "Preparing the simulator from your installed game. First use takes longer; no SDK or separate .NET installation is needed." };
                 return;
             }
-            StartPrepared();
+            var previousResult = Result;
+            try { StartPrepared(); }
+            catch (Exception error)
+            {
+                // A direct capture runs in the Start command, outside Tick's error handling.
+                if (!ReferenceEquals(previousResult, Result)) ReportError(error);
+                throw;
+            }
         }
 
-        public void Improve(string jobId, int index, SearchOptions settings)
+        public void Improve(string jobId, int index, SearchOptions settings, int? seconds = null, bool avoidCrossings = false)
         {
+            int budget = seconds ?? settings.Seconds;
+            if (budget < 1 || budget > 86400) throw new ArgumentException("Use 1 to 86400 seconds for Improve Run.");
             if (!CanStart || Job == null || !Result.Finished || Job.Id != jobId || Result.JobId != jobId ||
                 index < 0 || index >= Result.Routes.Length || ResultMapKey != _session.Adapter.LoadedMapKey)
                 throw new InvalidOperationException("Select a route from the finished search while the original TAS is paused.");
@@ -183,21 +209,22 @@ namespace Igtap.Tas.Runtime
                 throw new InvalidOperationException("Choose Beam or Wave in Search setup to improve a result.");
             var options = Job.Options.Copy();
             options.Mode = settings.Mode;
-            options.Seconds = settings.Seconds;
             options.Workers = settings.Workers;
             options.GpuAssist = settings.GpuAssist;
             options.ExperimentalWorkStealing = settings.ExperimentalWorkStealing;
             options.ExtraWallclipTime = settings.ExtraWallclipTime;
-            if (SearchFiles.Hash(options) != SearchFiles.Hash(settings))
+            var requested = settings.Copy();
+            requested.Seconds = options.Seconds;
+            if (SearchFiles.Hash(options) != SearchFiles.Hash(requested))
                 throw new InvalidOperationException("Restore the original start, route, limits, and movement options to improve this result.");
             if (options.GpuAssist && !GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
             options.Seed = unchecked(options.Seed + 7919);
 
-            // Same recording, start state and map. Reuse the captured native
-            // prefix and give the next worker a copy of the selected inputs.
+            // Reuse the same paused world and seed the new search with the selected inputs.
             var job = Job.CopyForSearch();
             job.Id = Guid.NewGuid().ToString("N"); job.Options = options.Copy();
             job.SeedInputs = (FrameInput[])inputs.Clone(); job.ImproveRoute = true;
+            job.AvoidCrossings = avoidCrossings;
             string directory = Path.Combine(_root, job.Id);
             Directory.CreateDirectory(directory);
             File.Copy(Path.Combine(_directory, "original.tas.json"), Path.Combine(directory, "original.tas.json"));
@@ -207,7 +234,13 @@ namespace Igtap.Tas.Runtime
                 foreach (string file in new[] { "native.trace.json", "start.json", "world.json", "animation.json" })
                     File.Copy(Path.Combine(_directory, "engine", file), Path.Combine(capture, file));
             }
-            var worker = StartWorker(job, directory);
+            // Only the worker gets the one-off time budget. Keep the author's
+            // setup intact for another pass, verification or a fresh search.
+            var pass = job.CopyForSearch();
+            pass.Options.Seconds = budget;
+            var worker = StartWorker(pass, directory);
+            ImprovementSeconds = budget;
+            AvoidCrossings = avoidCrossings;
             Job = job; Options = options; _directory = directory; _worker = worker; _nextPoll = 0;
             _workerError = ""; _verified = false;
             Result = new SearchResult { JobId = job.Id, MovieHash = _sourceHash, Simulator = job.Simulator,
@@ -219,8 +252,7 @@ namespace Igtap.Tas.Runtime
             if (!_session.Active || !_session.Frozen || _session.HasPendingEdits || Options.StartFrame > _session.Cursor)
                 throw new InvalidOperationException("Pause the TAS at or after the selected start frame and save edits before searching.");
             _session.Adapter.ValidateLoadedMap(_session.RunStartSetup,true);
-            _engineCapture=(_session.Adapter as object) as IEngineSearchCapture;
-            _useEngine=!string.IsNullOrEmpty(EngineWorkerPath) && _engineCapture!=null;
+            _useEngine=!string.IsNullOrEmpty(EngineWorkerPath) && (_session.Adapter as object) is IEngineSearchCapture;
             if (Options.Mode=="wave" && !_useEngine) throw new InvalidOperationException("Wave search requires the prepared local game-code host. Chain and beam remain available.");
             if (Options.TryWallclips && !_useEngine) throw new InvalidOperationException("Wallclip trials require the game-code simulator.");
             if (_portableHost != null && !_useEngine) throw new InvalidOperationException("The portable simulator requires the game-code capture adapter.");
@@ -238,15 +270,16 @@ namespace Igtap.Tas.Runtime
             _directory = Path.Combine(_root, Job.Id); Directory.CreateDirectory(_directory);
             SearchFiles.Write(Path.Combine(_directory, "original.tas.json"), _source);
             Result = new SearchResult { JobId = Job.Id, MovieHash = _sourceHash, Simulator=Job.Simulator, Status = "Preparing start",
-                Message = "Reconstructing the selected frame. Existing future inputs are retained until you accept a verified result." };
-            if(_useEngine)
+                Message = "Preparing frame " + Options.StartFrame + ". Existing inputs are kept until you accept a verified result." };
+            // The paused game owns the start state. Only seek when the author
+            // explicitly selected an earlier frame. Never rebuild a second
+            // copy of the input history in each external worker.
+            if (_session.Cursor == Options.StartFrame) Launch();
+            else
             {
-                _preparing=true; _engineBootstrap=false; _engineCapture.BeginEngineCapture();
-                try { _session.PrepareSearchStart(_source,0); }
-                catch { _preparing=false; _engineCapture.EndEngineCapture(); _engineCapture=null; throw; }
+                _session.PrepareSearchStart(_source, Options.StartFrame);
+                _preparing = true;
             }
-            else if (_session.Cursor == Options.StartFrame) Launch();
-            else { _preparing = true; _session.PrepareSearchStart(_source, Options.StartFrame); }
         }
         private void Launch()
         {
@@ -254,16 +287,11 @@ namespace Igtap.Tas.Runtime
             ResultMapKey = _session.Adapter.LoadedMapKey;
             if(_useEngine)
             {
-                if(_enginePrefix==null || _enginePrefix.Inputs.Count!=Options.StartFrame) throw new InvalidOperationException("The native engine prefix is incomplete.");
-                string capture=Path.Combine(_directory,"engine");
-                _enginePrefix.Validate(); SearchFiles.Write(Path.Combine(capture,"native.trace.json"),_enginePrefix);
-                _engineCapture.CaptureEngineSummary(_session,Job);
+                if (!_session.Frozen || _session.Cursor != Options.StartFrame)
+                    throw new InvalidOperationException("The TAS moved before the search snapshot was captured.");
+                ((IEngineSearchCapture)(object)_session.Adapter).CaptureEngineStart(_session, Job, Path.Combine(_directory, "engine"));
                 if ((_session.Adapter as object) is ISearchMapCapture map)
                     Job.Geometry = map.CaptureSearchMap(_session);
-                Job.Simulator=EngineSearchSpec.Backend;
-                Job.Engine=new EngineSearchSpec {TraceHash=SimulationTraceComparer.FileHash(Path.Combine(capture,"native.trace.json")),
-                    StartHash=SimulationTraceComparer.FileHash(Path.Combine(capture,"start.json")),WorldHash=_enginePrefix.WorldHash,AnimationHash=_enginePrefix.AnimationHash};
-                _engineCapture.EndEngineCapture(); _engineCapture=null; _enginePrefix=null;
             }
             else _session.Adapter.CaptureSearch(_session, Job);
             PublishMap(Job.Geometry);
@@ -284,20 +312,33 @@ namespace Igtap.Tas.Runtime
         public void ObserveFrame()
         {
             ObserveForbiddenZones();
-            if(_verifying && _session.Cursor>=Options.StartFrame && _verificationRoute!=null)
-                _verifiedCheckpoint=_verificationRoute.Advance(_verifiedCheckpoint,_session.Adapter.SearchWorldPosition());
-            if(!_preparing || !_useEngine || _enginePrefix==null) return;
-            int frame=_session.Cursor-1;
-            if(frame!=_enginePrefix.Inputs.Count || frame>=Options.StartFrame) throw new InvalidOperationException("Engine prefix capture skipped a frame.");
-            _enginePrefix.Inputs.Add(_session.CurrentInput);
-            _enginePrefix.Samples.Add(_engineCapture.CaptureEngineFrame(_session,frame,_session.Movie.Frames[frame].FixedTicks));
+            if ((!_verifying && !_replayingRoute) || _session.Cursor < Job.Options.StartFrame || _diagnostics.DeathFrame.HasValue) return;
+            var resources = _session.Adapter.SearchResources(Job.Options.DisabledUpgrades);
+            int previous = NativeCheckpoints;
+            var previousDifference = _diagnostics.FirstDifferenceFrame;
+            _diagnostics.Observe(_verificationRoute, _session.Cursor, _session.Adapter.SearchWorldPosition(), resources.Alive);
+            if (_verifying)
+            {
+                Result.CheckpointsReached = NativeCheckpoints;
+                if (!resources.Alive) _policyFailure ??= "Rejected: native replay died during the searched section.";
+            }
+            if (_replayingRoute && (previous != NativeCheckpoints || !resources.Alive || previousDifference != _diagnostics.FirstDifferenceFrame))
+                UpdateReplayStatus(false);
+        }
+        private void UpdateReplayStatus(bool complete)
+        {
+            RouteReplayStatus = (complete ? "Replay complete. " : "Replaying. ") +
+                "Route " + (_replayIndex + 1) + " | In game " + NativeCheckpoints + "/" + _verificationRoute.Count +
+                " | Predicted " + Result.Routes[_replayIndex].Checkpoints + "/" + _verificationRoute.Count +
+                (_diagnostics.DeathFrame is int death ? " | Died on frame " + death : "") +
+                (_diagnostics.FirstDifferenceFrame is int drift ? " | Position differed on frame " + drift : "");
         }
         public void Tick(double now)
         {
             try
             {
-                if(_verifying && _verificationRoute!=null && _session.Mode==SessionMode.Playback && _session.Cursor==Options.StartFrame)
-                    _verifiedCheckpoint=_verificationRoute.Advance(_verifiedCheckpoint,_session.Adapter.SearchWorldPosition());
+                if ((_verifying || _replayingRoute) && _session.Mode == SessionMode.Playback && _session.Cursor == Job.Options.StartFrame)
+                    ObserveFrame();
                 if (_setup != null && _setup.IsCompleted)
                 {
                     var setup = _setup; _setup = null;
@@ -312,14 +353,7 @@ namespace Igtap.Tas.Runtime
                 if (_preparing)
                 {
                     if (!_session.Active || _session.Mode == SessionMode.Desync) { Cancel(); Result.Message = "Could not reconstruct start: " + _session.Status; return; }
-                    if(_useEngine && !_engineBootstrap && _session.Frozen && _session.Cursor==0 && !_session.WaitingForLoad && _session.Mode!=SessionMode.Warmup)
-                    {
-                        string capture=Path.Combine(_directory,"engine"); _engineCapture.ExportEngineBootstrap(_session,capture);
-                        _enginePrefix=SearchFiles.Read<SimulationTrace>(Path.Combine(capture,"native.trace.json"));
-                        _enginePrefix.AdvanceMode="before-pacing"; _engineBootstrap=true;
-                        if(Options.StartFrame>0) _session.ContinueSearchPreparation(Options.StartFrame);
-                    }
-                    if ((!_useEngine || _engineBootstrap) && _session.Frozen && _session.Cursor == Options.StartFrame && _session.Mode != SessionMode.Loading && _session.Mode != SessionMode.Warmup) Launch();
+                    if (_session.Frozen && _session.Cursor == Options.StartFrame && !_session.WaitingForLoad && _session.Mode != SessionMode.Warmup) Launch();
                 }
                 if (_worker != null && now >= _nextPoll)
                 {
@@ -351,7 +385,11 @@ namespace Igtap.Tas.Runtime
                     else if (_session.Mode == SessionMode.Complete && _session.Frozen)
                     {
                         _replayingRoute = false;
-                        RouteReplayStatus = "Replay complete. Replay another route or discard the preview to return to the original TAS.";
+                        UpdateReplayStatus(true);
+                        SearchFiles.Write(Path.Combine(_directory, "replay-" + (_replayIndex + 1) + ".json"), new {
+                            JobId = Job.Id, Job.Options.StartFrame, Route = _replayIndex + 1,
+                            PredictedCheckpoints = Result.Routes[_replayIndex].Checkpoints, CheckpointCount = _verificationRoute.Count,
+                            Diagnostics = _diagnostics, RouteReplayStatus });
                     }
                 }
                 if (_verifying)
@@ -361,27 +399,38 @@ namespace Igtap.Tas.Runtime
                     else if (_session.Mode == SessionMode.Complete && _session.Frozen)
                     {
                         var at = _session.Adapter.SearchWorldPosition();
-                        _verifiedCheckpoint=_verificationRoute.Advance(_verifiedCheckpoint,at);var last=_verificationRoute[_verificationRoute.Count-1];
+                        var last=_verificationRoute[_verificationRoute.Count-1];
                         double dx = at.X - last.X, dy = at.Y - last.Y;
                         ObserveResources();
-                        _verified = _policyFailure == null && _verifiedCheckpoint==_verificationRoute.Count && dx * dx + dy * dy <= last.Radius*last.Radius;
+                        _verified = _policyFailure == null && NativeCheckpoints==_verificationRoute.Count && dx * dx + dy * dy <= last.Radius*last.Radius;
                         _verifying = false; Result.Verification = _verified ? "Goal verified in game" : "Rejected";
-                        Result.CheckpointsReached=_verifiedCheckpoint;Result.CheckpointCount=_verificationRoute.Count;
                         Result.Message = _verified ? "Native replay visited every checkpoint in order and reached the finish. Accept result stages a replacement from frame " + Options.StartFrame + ". Save edits applies it." :
-                            _policyFailure ?? "The native replay did not visit every checkpoint in order and finish alive ("+_verifiedCheckpoint+" / "+_verificationRoute.Count+"). Keep the original TAS and adjust the simulation/search.";
+                            _policyFailure ?? "The native replay did not visit every checkpoint in order and finish alive ("+NativeCheckpoints+" / "+_verificationRoute.Count+"). Keep the original TAS and adjust the simulation/search.";
                         if (_verified && Result.ImprovementBaselineFrames > Result.Inputs.Length)
                             Result.Verification = "Faster route verified in game";
-                        SearchFiles.Write(Path.Combine(_directory, "verification.json"), new { Passed = _verified, At = at, CheckpointsReached=_verifiedCheckpoint, CheckpointCount=_verificationRoute.Count,Job.Options.GoalX, Job.Options.GoalY, Job.Options.GoalRadius,
+                        if (!_verified)
+                        {
+                            if (_diagnostics.DeathFrame is int death) Result.Message += " Death on frame " + death + ".";
+                            if (_diagnostics.FirstDifferenceFrame is int drift) Result.Message += " Position first differed on frame " + drift + ".";
+                        }
+                        SearchFiles.Write(Path.Combine(_directory, "verification.json"), new { Passed = _verified, At = at, CheckpointsReached=NativeCheckpoints, CheckpointCount=_verificationRoute.Count,Job.Options.GoalX, Job.Options.GoalY, Job.Options.GoalRadius,
+                            StartFrame = Options.StartFrame, Diagnostics = _diagnostics, Result.Message,
                             Scope = "Native goal reachability; experimental simulator parity is not certified." });
                     }
                 }
             }
-            catch (Exception e)
+            catch (Exception error) { ReportError(error); }
+        }
+        private void ReportError(Exception error)
+        {
+            if (_worker != null) _workerError = error.Message;
+            Cancel(); Result.Status = "Error"; Result.Message = error.Message;
+            try
             {
-                if(_worker!=null)_workerError=e.Message;
-                Cancel(); Result.Status = "Error"; Result.Message = e.Message;
-                try{if(_directory!=null && Directory.Exists(_directory))SearchFiles.Write(Path.Combine(_directory,"controller-error.json"),new {Error=e.ToString()});}catch{}
+                if (_directory != null && Directory.Exists(_directory))
+                    SearchFiles.Write(Path.Combine(_directory, "controller-error.json"), new { Error = error.ToString() });
             }
+            catch { }
         }
         public void Verify()
         {
@@ -390,10 +439,14 @@ namespace Igtap.Tas.Runtime
             if (SearchFiles.Hash(Options) != SearchFiles.Hash(Job.Options)) throw new InvalidOperationException("Search options changed. Run a new search.");
             ValidateInputs(Result.Inputs);
             _trackingResources = false; _policyFailure = null; _verificationPosition = null;
-            _verificationRoute=new CheckpointRoute(Job.Options);_verifiedCheckpoint=0;
+            _diagnostics = new VerificationDiagnostics(Job.Options.StartFrame, Result.Inputs.Length, Result.Path);
+            _verificationRoute=new CheckpointRoute(Job.Options);
             var candidate = Candidate(Result.Inputs);
             _session.PlaySearchCandidate(candidate, verify: true);
             _previewMovie = candidate; _verifying = true; _verified = false; RouteReplayStatus = "";
+            Result.NativeProgress = true;
+            Result.CheckpointsReached = 0;
+            Result.CheckpointCount = _verificationRoute.Count;
             Result.Verification = "Verifying in game"; Result.Message = "Native replay of the original prefix and candidate; gameplay inputs are locked.";
         }
         public void ReplayRoute(string jobId, int index)
@@ -406,9 +459,13 @@ namespace Igtap.Tas.Runtime
             ValidateInputs(inputs);
             var candidate = Candidate(inputs);
             _session.PlaySearchCandidate(candidate, verify: false);
+            _replayIndex = index;
+            _verificationRoute = new CheckpointRoute(Job.Options);
+            var route = Result.Routes[index];
+            _diagnostics = new VerificationDiagnostics(Job.Options.StartFrame, inputs.Length, route.Winner ? Result.Path : route.Path);
             _previewMovie = candidate; _replayingRoute = true; _verified = false;
             Result.Verification = "Unverified";
-            RouteReplayStatus = "Replaying selected route";
+            UpdateReplayStatus(false);
         }
 
         private void ValidateInputs(FrameInput[] inputs)
@@ -479,7 +536,6 @@ namespace Igtap.Tas.Runtime
         public void Cancel()
         {
             _setupCancelled = true; _setupCancellation?.Cancel();
-            _engineCapture?.EndEngineCapture(); _engineCapture=null; _enginePrefix=null;
             if (_directory != null && _worker != null) File.WriteAllText(Path.Combine(_directory, "cancel"), "cancel");
             if (_preparing || _verifying || _replayingRoute) _session.PauseSearchOperation();
             _preparing = _verifying = _replayingRoute = false; _verified = false;

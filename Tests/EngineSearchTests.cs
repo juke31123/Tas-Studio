@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Igtap.Tas.Core;
 using Igtap.Tas.Core.Search;
+using Igtap.Tas.Core.Simulation;
 using Newtonsoft.Json;
 
 internal static class EngineSearchTests
@@ -36,6 +37,65 @@ internal static class EngineSearchTests
         Check(metrics.Algorithm=="wave" && metrics.ArchiveCells==12 && metrics.Splices==3 && metrics.StateHits==44,"Wave search progress metrics survive the worker protocol.");
         var restored=JsonConvert.DeserializeObject<SearchJob>(JsonConvert.SerializeObject(job,SearchFiles.Settings),SearchFiles.Settings);
         restored.Validate(); Check(restored.Engine.TraceHash==hash && restored.Simulator==EngineSearchSpec.Backend,"Engine identities survive a type-free JSON round trip.");
+        var paused=Job();
+        paused.Options.StartFrame=502;
+        paused.GameHash="game";
+        paused.Start.Phase=.005;
+        paused.Start.Previous=new FrameInput { X=1, Held=Buttons.Jump, Press=Buttons.Jump, ExactEdges=true };
+        var capture=new SimulationTrace {
+            Fps=paused.Fps,GameHash=paused.GameHash,WorldHash=hash,AdvanceMode="before-pacing",
+            StartFrame=502,StartPhase=paused.Start.Phase,Previous=paused.Start.Previous,
+            CaptureSprings=true,CaptureOrbs=true,CaptureMovers=true,
+            Samples={new SimulationSample { Phase="start" }}
+        };
+        capture.Validate();
+        Check(EngineSearchSpec.ValidateStart(paused,capture),"The paused frame needs only one native sample and no earlier inputs.");
+        var wire=JsonConvert.DeserializeObject<SimulationTrace>(JsonConvert.SerializeObject(capture,SearchFiles.Settings),SearchFiles.Settings);
+        Check(EngineSearchSpec.ValidateStart(paused,wire),"The worker sees the same PU phase and previous button edges.");
+        wire.Previous.Press=Buttons.None;
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,wire),"Do not lose a previous button edge.");
+        wire.Previous=capture.Previous;
+        wire.StartPhase=0;
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,wire),"Do not start on a different PU schedule.");
+        wire.StartPhase=capture.StartPhase;
+        wire.StartFrame--;
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,wire),"A snapshot from a different cursor cannot be reused.");
+        wire.StartFrame=capture.StartFrame;
+        wire.Fps=144;
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,wire),"A snapshot must match the recording FPS.");
+        wire.Fps=capture.Fps;
+        wire.Samples.Clear();
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,wire),"A snapshot still needs a native witness.");
+        capture.Inputs.Add(new FrameInput());
+        capture.Samples.Add(new SimulationSample { Frame=0 });
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,capture),"A paused snapshot cannot apply earlier inputs a second time.");
+        capture.StartFrame=0;
+        Reject(()=>EngineSearchSpec.ValidateStart(paused,capture),"Do not treat a truncated old job as a snapshot.");
+        paused.Options.StartFrame=1;
+        Check(!EngineSearchSpec.ValidateStart(paused,capture),"Complete legacy jobs still follow the prefix verification path.");
+        var points = new CheckpointRoute(new SearchOptions { Checkpoints = new[] {
+            new SearchCheckpoint { X=0, Radius=1 }, new SearchCheckpoint { X=-5, Radius=1 } } });
+        var diagnostics=new VerificationDiagnostics(647,4,new MotionVector[5]);
+        diagnostics.Observe(points,646,new MotionVector(0,0),true);
+        diagnostics.Observe(points,647,new MotionVector(8,2),true);
+        Check(diagnostics.CheckpointsReached==0,"Ignore checkpoints in the original prefix.");
+        diagnostics.Observe(points,648,new MotionVector(.004f,0),true);
+        Check(diagnostics.FirstDifferenceFrame==null,"Skip boundary synchronization and harmless coordinate rounding.");
+        diagnostics.Observe(points,649,new MotionVector(-3.19f,0),true);
+        diagnostics.Observe(points,650,new MotionVector(-5,0),false);
+        diagnostics.Observe(points,651,new MotionVector(-5,0),true);
+        Check(diagnostics.CheckpointsReached==1,"A death or respawn inside a checkpoint must not credit it.");
+        Check(diagnostics.FirstDifferenceFrame==648 && diagnostics.Actual.Value.X==-3.19f && diagnostics.DeathFrame==649,
+            "Report the first differing input row and the first death even if replay continues.");
+        diagnostics=new VerificationDiagnostics(647,4,Array.Empty<MotionVector>());
+        diagnostics.Observe(points,648,new MotionVector(4,5),false);
+        Check(diagnostics.FirstDifferenceFrame==null && diagnostics.DeathFrame==647,"Death reporting also works without a predicted path.");
+        diagnostics=new VerificationDiagnostics(647,4,new MotionVector[3]);
+        diagnostics.Observe(points,647,new MotionVector(0,0),true);
+        diagnostics.Observe(points,648,new MotionVector(-2,0),true);
+        diagnostics.Observe(points,651,new MotionVector(-5,0),true);
+        Check(diagnostics.CheckpointsReached==2 && !diagnostics.FirstDifferenceFrame.HasValue,
+            "Count native start and final checkpoints without comparing downsampled map points as input frames.");
         var token=new object(); var state=new SearchState {BackendState=token};
         Check(ReferenceEquals(state.Copy().BackendState,token),"A detached node retains its backend's immutable input-history token.");
         Check(!JsonConvert.SerializeObject(state,SearchFiles.Settings).Contains("BackendState"),"Worker-only state must never be serialised into jobs or TAS files.");

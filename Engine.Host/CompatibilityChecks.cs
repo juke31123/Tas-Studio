@@ -18,6 +18,19 @@ internal static class CompatibilityChecks
         Check(SimulationTraceComparer.Float(platform.transform.localPosition.x)=="00000000","Native hierarchy conversion rounds the small platform-local residual through the large parent translation.");
         Check(SimulationTraceComparer.Float(platform.transform.position.x)=="c4d6b340","Rendered transform rounding must not be confused with the physical body position.");
 
+        // A paused step-up between 50 Hz updates at 144 FPS. Using the old
+        // segment would introduce 3.19 units of horizontal motion before a PU.
+        var from = new Vector3(1309.37488f, 413.144775f, 0);
+        var to = new Vector3(1318.57483f, 414.893646f, 0);
+        var synced = new Vector3(1310.58984f, 417.5f, 0);
+        Check(IGTAP.EngineSim.Simulation.RestorePlayerInterpolation(true, to, ref from, ref to) &&
+            from.x == 1309.37488f && to.x == 1318.57483f, "Keep ordinary player interpolation between PUs.");
+        Check(!IGTAP.EngineSim.Simulation.RestorePlayerInterpolation(true, synced, ref from, ref to) &&
+            from == synced && to == synced, "A transform sync after physics invalidates both player interpolation endpoints.");
+        from = Vector3.zero;
+        Check(!IGTAP.EngineSim.Simulation.RestorePlayerInterpolation(false, synced, ref from, ref to) &&
+            from == synced && to == synced, "Invalidated history stays invalid even when the last endpoint agrees.");
+
         b2Settings.timeToSleep=.5f;
         var world=new b2World(b2Vec2.Zero);
         var body=world.CreateBody(new b2BodyDef {type=b2BodyType.b2_kinematicBody,allowSleep=true});
@@ -56,6 +69,7 @@ internal static class CompatibilityChecks
         Check(released.Held==0 && released.Release==5,"Releasing a movie-frame input retains both jump and dash edges.");
         bool rejected=false;try{IGTAP.EngineSim.Simulation.StudioSearchInput(new IGTAP.EngineSim.InputTick{dashJump=3},default);}catch(NotSupportedException){rejected=true;}
         Check(rejected,"Upstream macro-tick technique offsets must not silently become movie frames.");
+        checks+=IGTAP.EngineSim.PhysicsWorld.StudioCompositeContactChecks();
         checks+=IGTAP.EngineSim.Simulation.StudioSchedulerChecks();
         Console.WriteLine("Prepared-host compatibility checks passed: "+checks); return 0;
     }

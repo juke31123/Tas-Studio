@@ -26,7 +26,7 @@ namespace Igtap.Tas.Runtime
             job.Parameters=parameters; job.MaxDashes=player.maxAirDashes; job.MaxAirJumps=player.maxAirJumps;
             job.WallJumpUnlocked=player.wallJumpUnlocked; job.OmniDashUnlocked=player.omniDashUnlocked;
             job.StartingUnlocks=SearchAbilityState.Unlocks(player);
-            job.Coverage=new[] {"Experimental game-code host. The native prefix is verified before search.",
+            job.Coverage=new[] {"Search starts from the paused game snapshot. Earlier inputs are kept for in-game verification.",
                 "Unexported geometry activation and unvalidated mechanic contacts stop branches. Native candidate verification is mandatory."};
         }
         public static MotionVector PlayerWorld(Movement player)

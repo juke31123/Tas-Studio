@@ -19,6 +19,14 @@ namespace Igtap.Tas.Core.Simulation
         // clocks by the public float timestep. Using the integer tick ratio
         // changes blends by an ULP even when both clocks themselves match.
         public float Interpolation => (float)(Phase / (float)(FixedTicks * (1.0 / Rate)));
+        // Keep the two single-precision products in the same order for rendering
+        // and for reconstructing a rounded transform from a native witness.
+        public static float Blend(float from, float to, float alpha)
+        {
+            alpha = Math.Clamp(alpha, 0f, 1f);
+            float left = (1f - alpha) * from, right = alpha * to;
+            return left + right;
+        }
         public NativeFrameClock(double time, double fixedTime, long captureTicks)
         { TimeTicks = (long)Math.Round(time * Rate); FixedTimeTicks = (long)Math.Round(fixedTime * Rate); CaptureTicks = captureTicks; }
         public float Advance(int pus, double idealNextPhase, float scale, int fps)

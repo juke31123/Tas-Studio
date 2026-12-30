@@ -14,6 +14,7 @@ namespace Igtap.Tas.Core.Search
         public bool SelectedSeed;
         public string BlockedBy;
         public MotionVector[] Path = Array.Empty<MotionVector>();
+        public RouteMarker[] Markers = Array.Empty<RouteMarker>();
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public FrameInput[] Inputs;
     }
@@ -101,8 +102,10 @@ namespace Igtap.Tas.Core.Search
         public static SearchRoutePreview Preview(MotionVector[] path, int progress, double distance, int frames, bool winner, string blockedBy = null,
             FrameInput[] inputs = null)
         {
+            // Only detached map thumbnails can be sampled. Playable partial
+            // routes need one position per input for the timeline and diagnostics.
             const int MaxPoints = 480;
-            if (path.Length > MaxPoints)
+            if (inputs == null && path.Length > MaxPoints)
             {
                 var sampled = new MotionVector[MaxPoints];
                 for (int i = 0; i < MaxPoints; i++) sampled[i] = path[i * (path.Length - 1) / (MaxPoints - 1)];

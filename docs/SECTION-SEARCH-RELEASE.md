@@ -26,7 +26,7 @@ Beam and Wave search generate their own inputs from the allowed abilities.
 2. Start frame, point/radius goal and ability limits work through search,
    cancellation, native candidate playback, draft acceptance and Save edits.
    The recording can continue from the accepted endpoint.
-3. Native prefix comparison and worker-owned branches reproduce the supported
+3. Workers import the paused game snapshot and simulate the supported
    mechanics at the movie's FPS. Unsupported interactions report their cause;
    a portable accurate-host failure must not silently select the approximate
    development solver.

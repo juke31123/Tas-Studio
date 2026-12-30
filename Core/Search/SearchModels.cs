@@ -133,6 +133,9 @@ namespace Igtap.Tas.Core.Search
         public FrameInput[] SeedInputs = Array.Empty<FrameInput>();
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool ImproveRoute;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool AvoidCrossings;
+        [JsonIgnore] internal IReadOnlyList<FrameInput[]> CrossingSeeds;
         [JsonIgnore] public CheckpointSearchObjective Objective;
         [JsonIgnore] internal SearchRoutes Routes;
         [JsonIgnore] internal bool CollectArrivals;
@@ -196,6 +199,42 @@ namespace Igtap.Tas.Core.Search
             return null;
         }
     }
+    // Both verification and watch-only replay report actual checkpoint progress.
+    // A predicted path is diagnostic only and never grants checkpoint credit.
+    internal sealed class VerificationDiagnostics
+    {
+        private readonly MotionVector[] _path;
+        private readonly int _start, _length;
+        public int CheckpointsReached { get; private set; }
+        public int? DeathFrame, FirstDifferenceFrame;
+        public MotionVector? Predicted, Actual;
+
+        public VerificationDiagnostics(int start, int length, MotionVector[] path)
+        {
+            _start = start;
+            _length = length;
+            // The map downsamples long partial paths. Only compare full frame data.
+            if (path?.Length == length + 1) _path = path;
+        }
+
+        public void Observe(CheckpointRoute route, int cursor, MotionVector at, bool alive)
+        {
+            int count = cursor - _start;
+            if (count < 0 || count > _length || DeathFrame.HasValue) return;
+            if (alive) CheckpointsReached = route.Advance(CheckpointsReached, at);
+            else DeathFrame = Math.Max(_start, cursor - 1);
+            // Path[0] is the paused snapshot. A native replay can still have
+            // a pending transform sync at that boundary. Compare completed inputs.
+            if (count == 0 || FirstDifferenceFrame.HasValue || _path == null) return;
+            var predicted = _path[count];
+            // Ignore small float rounding differences at large world coordinates.
+            if (Math.Abs(predicted.X - at.X) <= .01f && Math.Abs(predicted.Y - at.Y) <= .01f) return;
+            FirstDifferenceFrame = cursor - 1;
+            Predicted = predicted;
+            Actual = at;
+        }
+    }
+
     public sealed class SearchResult
     {
         public int Version = 1;
@@ -219,7 +258,15 @@ namespace Igtap.Tas.Core.Search
         public int Depth, BestFrames = -1;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public int ImprovementBaselineFrames;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? SelectedCrossings, ResultCrossings;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int CrossingEdits;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool CrossingScanLimited;
         public int CheckpointsReached, CheckpointCount;
+        // Set only by the game as it verifies a complete route.
+        [JsonIgnore] public bool NativeProgress;
         public int ActiveCheckpoint,CommittedFrames,StageBestFrames=-1;
         public double StageSeconds,BestScore=double.MaxValue,LookaheadDistance=double.MaxValue;
         public long LookaheadSimulatedFrames;

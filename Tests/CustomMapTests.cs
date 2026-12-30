@@ -66,6 +66,7 @@ internal static class CustomMapTests
             Check(!CustomMapPhysics.Matches("player/momentum/x",Float(0),Float(.000001f),true)&&!CustomMapPhysics.Matches("vman/time","0","1",true),"Movement state and clocks never use custom-map body tolerances.");
             Check(!CustomMapPhysics.Matches("body/velocity/x",Float(0),Float(float.NaN),true),"Non-finite custom-map physics residuals are rejected.");
             PrefixChecks(Check,Reject);
+            RenderRoundingChecks(Check,Reject);
         }
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}
         Console.WriteLine("Custom-map identity and VMAN setup checks passed: "+count);
@@ -124,5 +125,71 @@ internal static class CustomMapTests
         reject(incomplete.Complete,"Incomplete prefix witnesses");
         var extra=Actual();extra[1].Fields["unknown"]="1";
         reject(()=>Replay(Expected(),extra),"A changed witness field set");
+    }
+
+    private static void RenderRoundingChecks(Action<bool,string> check, Action<Action,string> reject)
+    {
+        // Frame125 Broken, 144 FPS. One body ULP straddles the midpoint of
+        // two parent-local floats. Keep the actual bit patterns from the trace.
+        const float parent = -48960f;
+        var clock = new NativeFrameClock {
+            TimeTicks = (long)Math.Round(BitConverter.Int64BitsToDouble(0x405b589c60ddc09f) * NativeFrameClock.Rate),
+            FixedTimeTicks = (long)Math.Round(BitConverter.Int64BitsToDouble(0x405b585148f90f20) * NativeFrameClock.Rate)
+        };
+        SimulationSample[] Trace(bool model, string axis = "x")
+        {
+            SimulationSample Row(int frame, int pu, string body, string render) => new SimulationSample {
+                Frame=frame, Pu=pu, Fields = new SortedDictionary<string,string>(StringComparer.Ordinal) {
+                    ["origin/"+axis]="c73f4000", ["body/position/"+axis]=body, ["render/position/"+axis]=render,
+                    ["clock/native-time"]="405b589c60ddc09f", ["random/s0"]="1234" }
+            };
+            string end = model ? "43bdf77b" : "43bdf77a";
+            return new[] { Row(124,0,model ? "43b95de2" : "43b95de1","43b8d300"),
+                Row(125,1,end,model ? "43ba6c00" : "43ba6b80"), Row(126,0,end,"43bc0480"), Row(127,0,end,"43bd9d80") };
+        }
+        NativePrefixValidator Replay(SimulationSample[] expected, SimulationSample[] actual, bool custom=true,
+            float offset=parent, float? alpha=null)
+        {
+            var validator = new NativePrefixValidator(expected,custom);
+            foreach (var sample in actual)
+                validator.Match(sample,-27,false,new MotionVector(offset,offset),alpha ?? clock.Interpolation);
+            validator.Complete();
+            return validator;
+        }
+        var native=Trace(false); var model=Trace(true);
+        var result=Replay(native,model);
+        check(result.RenderRoundingSamples==1 && result.PhysicsResiduals==4 && result.RecoveredContactSamples==0,
+            "The recorded and modeled transforms are each explained by their own witnessed body positions.");
+        check(native[1].Fields["render/position/x"]=="43ba6b80" && model[1].Fields["render/position/x"]=="43ba6c00",
+            "Render verification leaves both traces untouched.");
+        check(Replay(Trace(false,"y"),Trace(true,"y")).RenderRoundingSamples==1,"Both render axes support parent-relative rounding.");
+        check(Replay(native,native).RenderRoundingSamples==0,"Exact renders need no exception.");
+        reject(()=>Replay(native.Take(2).ToArray(),model.Take(2).ToArray()),"Rounded render at search start");
+        reject(()=>Replay(native,model,custom:false),"Built-in render rounding");
+        reject(()=>Replay(native,model,offset:0),"No player parent");
+        reject(()=>Replay(native,model,offset:parent+1),"Parent differs from the floating origin");
+        reject(()=>Replay(native,model,offset:float.NaN),"Invalid player parent");
+        reject(()=>Replay(native,model,alpha:.5f),"One local step inconsistent with the actual frame clock");
+        reject(()=>Replay(native,model,alpha:float.NaN),"Unknown interpolation phase");
+        void Change(string field,string value)
+        { var altered=Trace(true); altered[1].Fields[field]=value; Replay(native,altered); }
+        reject(()=>Change("render/position/x","43ba6c80"),"Two steps of render drift");
+        reject(()=>Change("render/position/x","43ba6b00"),"One local step in the wrong direction");
+        reject(()=>Change("body/position/x","43bdf780"),"Body drift exceeding the existing bound");
+        reject(()=>Change("origin/x","c73f4001"),"A different floating origin");
+        reject(()=>Change("clock/native-time","405b589c60ddc09e"),"Clock drift during render rounding");
+        reject(()=>Change("random/s0","1235"),"RNG drift during render rounding");
+        var noResidual=Trace(false);
+        noResidual[1].Fields["render/position/x"]="43ba6c00";
+        reject(()=>Replay(native,noResidual),"A render difference with identical underlying body poses");
+        var repeated=Trace(true); var original=Trace(false);
+        repeated[2].Fields["render/position/x"]="43ba6c00";
+        original[2].Fields["render/position/x"]="43ba6b80";
+        reject(()=>Replay(original,repeated),"A second consecutive frame with a rounded render discrepancy");
+        repeated[1].Fields["render/position/x"]=original[1].Fields["render/position/x"];
+        check(Replay(original,repeated).RenderRoundingSamples==1,"Frames between PUs use the last witnessed pair of body poses.");
+        original=Trace(false); repeated=Trace(true);
+        original[1].Pu=repeated[1].Pu=2;
+        reject(()=>Replay(original,repeated),"A missing intermediate PU pose");
     }
 }

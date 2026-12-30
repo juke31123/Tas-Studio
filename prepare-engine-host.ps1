@@ -50,6 +50,7 @@ $escapedGpu = [System.Security.SecurityElement]::Escape((Join-Path $hostRoot 'Gp
     <Compile Include="$escapedCompatibility\FrameMovers.cs" />
     <Compile Include="$escapedCompatibility\FrameAnimation.cs" />
     <Compile Include="$escapedCompatibility\FramePhysics.cs" />
+    <Compile Include="$escapedCompatibility\CompositeContactChecks.cs" />
     <Compile Include="$escapedCompatibility\FrameEconomy.cs" />
     <Compile Include="$escapedCompatibility\FrameCoverage.cs" />
     <Compile Include="$escapedCompatibility\FrameRechargeContacts.cs" />
@@ -219,8 +220,20 @@ $contactTail=$contactManager.Substring($contactStart,$contactEnd-$contactStart)
 $contactManager=$contactManager.Substring(0,$contactStart)+"            if (StudioNewestFirst) {`n"+$contactHead+"`n            } else {`n"+$contactTail+"            }`n"+$contactManager.Substring($contactEnd)
 $contactField='        public b2Contact m_contactList;'
 if(($contactManager.Split([string[]]@($contactField),[StringSplitOptions]::None).Length-1) -ne 1){throw 'Unexpected contact policy surface.'}
-$contactManager=$contactManager.Replace($contactField,$contactField+"`n"+'        public bool StudioNewestFirst;')
+$contactManager=$contactManager.Replace($contactField,$contactField+"`n"+'        public bool StudioNewestFirst;'+"`n"+'        public System.Func<b2Contact[], int, bool> StudioReverseContacts;')
 [IO.File]::WriteAllText($contactManagerPath,$contactManager)
+# Change only the constraints supplied to the discrete solver. Keep the
+# world's contact list, collision callbacks and saved graph in creation order.
+$islandPath=Join-Path $cache 'enginesim\Box2D\src\Dynamics\World\Island.cs'
+$island=[IO.File]::ReadAllText($islandPath)
+$constraints='            // Initialize velocity constraints.'
+if (($island.Split([string[]]@($constraints),[StringSplitOptions]::None).Length-1) -ne 1) {throw 'Unexpected island constraint boundary.'}
+$orderContacts=@'
+            if ((m_contactCount == 2 || m_contactCount == 3) &&
+                m_bodies[0].GetWorld().m_contactManager.StudioReverseContacts?.Invoke(m_contacts, m_contactCount) == true)
+                (m_contacts[0], m_contacts[m_contactCount - 1]) = (m_contacts[m_contactCount - 1], m_contacts[0]);
+'@
+[IO.File]::WriteAllText($islandPath,$island.Replace($constraints,$orderContacts+"`n"+$constraints))
 $worldPath=Join-Path $cache 'enginesim\Runtime\World.cs'
 $world=[IO.File]::ReadAllText($worldPath)
 foreach($old in @('        public float FixedDeltaTime;','            Time.fixedDeltaTime = FixedDeltaTime;')){
@@ -231,7 +244,7 @@ $world=$world.Replace('        public float FixedDeltaTime;','        public flo
 $physics=[IO.File]::ReadAllText($physicsPath)
 $continuous='            _b2.SetContinuousPhysics(true);'
 if(($physics.Split([string[]]@($continuous),[StringSplitOptions]::None).Length-1) -ne 1){throw 'Unexpected custom-map contact policy initialization.'}
-$physics=$physics.Replace($continuous,$continuous+"`n"+'            _b2.m_contactManager.StudioNewestFirst = world.StudioCustomMap;')
+$physics=$physics.Replace($continuous,$continuous+"`n"+'            _b2.m_contactManager.StudioNewestFirst = world.StudioCustomMap;'+"`n"+'            if (world.StudioCustomMap) _b2.m_contactManager.StudioReverseContacts = StudioReverseContacts;')
 [IO.File]::WriteAllText($physicsPath,$physics)
 $treePath=Join-Path $cache 'enginesim\Box2D\src\Collision\DynamicTree.cs'
 $tree=[IO.File]::ReadAllText($treePath)
