@@ -17,6 +17,7 @@ param(
     [string]$CustomMapId,
     [ValidateRange(0,2)][int]$VmanMode=0,
     [ValidateRange(0,20000)][int]$CaptureFrames=0,
+    [string]$ProbeInputs,
     [switch]$MapSaveIsolation,
     [switch]$HotInstallMap,
     [switch]$TrajectorySmoke,
@@ -177,6 +178,7 @@ try {
     if($VerifyMenus){Set-Content -LiteralPath (Join-Path $run 'verify-menus.txt') -Value 'true'}
     if($CustomMapId -or $VmanMode -ne 0){@{CustomMapId=$CustomMapId;VmanMode=$VmanMode}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'configured-start.json')}
     if($CaptureFrames -gt 0){Set-Content -LiteralPath (Join-Path $run 'capture-frames.txt') -Value $CaptureFrames}
+    if($ProbeInputs){Copy-Item -LiteralPath $ProbeInputs -Destination (Join-Path $run 'probe-inputs.json')}
     if($MapSaveIsolation){Set-Content -LiteralPath (Join-Path $run 'map-save-owner-test.txt') -Value $CustomMapId}
     if($HotInstallMap){@{Prototype=$CustomMapId;Id=('tas-studio-probe-'+[guid]::NewGuid().ToString('N'))}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'hot-install-map.json')}
     if($TrajectorySmoke){Set-Content -LiteralPath (Join-Path $run 'trajectory-smoke.txt') -Value $TrajectoryAnchorFrame}

@@ -677,7 +677,7 @@ namespace Igtap.Tas.UI
                     foreach(var body in ShowsGeometry(snapshot) ? snapshot.Search.Geometry : Array.Empty<SearchBody>())
                     {
                         if(body.MaxX<WorldX(map.Left)||body.MinX>WorldX(map.Right)||body.MaxY<WorldY(map.Bottom)||body.MinY>WorldY(map.Top))continue;
-                        uint color=body.Kind=="solid"?NativeTheme.Blue:body.Kind=="hazard"?NativeTheme.Red:NativeTheme.Amber;
+                        uint color=body.PhysicsBox?0xFF88D6u:body.Kind=="solid"?NativeTheme.Blue:body.Kind=="hazard"?NativeTheme.Red:NativeTheme.Amber;
                         DrawOutline(memory,body,color);
                     }
                     if (_recorded?.Path.Length > 0)

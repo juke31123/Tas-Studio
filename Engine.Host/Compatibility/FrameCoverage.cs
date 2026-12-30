@@ -90,6 +90,9 @@ namespace IGTAP.EngineSim
             foreach(var pair in _pairsNow.Concat(_pairsBefore))
             {
                 var actor=pair.A.Body==_player?pair.B:pair.B.Body==_player?pair.A:null;
+                // A zipper can move a box before the player reaches it.
+                if (actor == null && !pair.Trigger)
+                    actor = pair.A.Box != null ? pair.B : pair.B.Box != null ? pair.A : null;
                 if(actor!=null&&StudioExternalMechanics.TryGetValue(actor.Collider.GetInstanceID(),out var types))throw new NotSupportedException("Custom-map interaction needs a simulator adapter: "+types+" ("+actor.Collider.name+").");
             }
         }

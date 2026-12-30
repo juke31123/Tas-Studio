@@ -41,6 +41,7 @@ internal static class EngineFixture
         simulation.ConfigureStudioAnimation(animation.RootElement);
         simulation.ConfigureStudioEconomy();
         simulation.ConfigureStudioRechargeContacts(world.RootElement);
+        simulation.Physics.ConfigureStudioBoxes(world.RootElement);
         simulation.ConfigureStudioPreviewTimers(start.RootElement);
         return simulation;
     }
@@ -60,6 +61,14 @@ internal static class EngineFixture
         var b = simulation.Physics.PlayerBody(); var p = simulation.Player.transform.position; var origin = simulation.WorldOriginInScene;
         SimulationFieldCapture.AddVector(sample.Fields, "body/position", b.px, b.py);
         SimulationFieldCapture.AddVector(sample.Fields, "body/velocity", b.vx, b.vy);
+        foreach (var box in simulation.Physics.StudioBoxBodies)
+        {
+            string key = "physics-box/" + box.GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var pos = box.position;
+            var velocity = box.linearVelocity;
+            SimulationFieldCapture.AddVector(sample.Fields, key + "/position", pos.x, pos.y);
+            SimulationFieldCapture.AddVector(sample.Fields, key + "/velocity", velocity.x, velocity.y);
+        }
         SimulationFieldCapture.AddVector(sample.Fields, "render/position", p.x, p.y);
         SimulationFieldCapture.AddVector(sample.Fields, "origin", origin.x, origin.y);
         sample.Fields["clock/native-time"] = SimulationTraceComparer.Double(phase == "before-pu" || phase == "after-pu" ? simulation.StudioNativeFixedTime : simulation.StudioNativeTime);

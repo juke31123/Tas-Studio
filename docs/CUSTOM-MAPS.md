@@ -74,7 +74,25 @@ Custom touch-operated zippers can use the native mover simulation when the map
 has no physics boxes and the zipper uses the default native movement and
 momentum rules.
 
-Physics boxes, extended zipper controls, trade signals, group switches and area
+Path finder captures active Navigator physics boxes from the paused game.
+Every collider of a tiled box belongs to the same simulated body. The worker
+tracks position, velocity, gravity, damping, mass and contact state when it
+branches. Each box can have different settings on the same map.
+
+- Walk push and wall-slide push use the configured push speed. Dash launch
+  uses its own launch force, including the lift on horizontal dashes.
+- Ability refresh controls whether the surface refills movement abilities.
+  A non-refilling box can still serve as a platform.
+- Mass and bounciness affect contact response. Both boxes must allow momentum
+  transfer. Player impacts and jump inheritance use separate switches and
+  strength values.
+- Respawn on death or restart returns only opted-in boxes to their original
+  spawn points on death or a supported course restart. Search still rejects
+  lethal routes.
+
+See [physics box routes](PATH-FINDER.md#physics-boxes).
+
+Boxes riding zippers, extended zipper controls, trade signals, group switches and area
 transitions still need separate simulation and validation. Contact with an
 unsupported mechanic stops that search branch. Manual recording and playback
 execute Navigator's own mechanics.

@@ -60,6 +60,7 @@ public sealed class EngineProbe : MonoBehaviour
     int physicsDiagnosticsEnd;
     int timeoutSeconds = 180;
     int captureFrames;
+    FrameInput[] probeInputs;
     PlatformMover[] movers;
     readonly Dictionary<int,bool> moverSleep=new Dictionary<int,bool>();
     Harmony installedHarmony;
@@ -87,6 +88,12 @@ public sealed class EngineProbe : MonoBehaviour
         replayOnly = File.Exists(Path.Combine(Root, "native-replay-only.txt"));
         if(File.Exists(Path.Combine(Root,"timeout-seconds.txt"))) timeoutSeconds=int.Parse(File.ReadAllText(Path.Combine(Root,"timeout-seconds.txt")));
         if(File.Exists(Path.Combine(Root,"capture-frames.txt")))captureFrames=int.Parse(File.ReadAllText(Path.Combine(Root,"capture-frames.txt")));
+        if(File.Exists(Path.Combine(Root,"probe-inputs.json")))
+        {
+            probeInputs=SearchFiles.Read<FrameInput[]>(Path.Combine(Root,"probe-inputs.json"));
+            if(probeInputs.Length < 1 || probeInputs.Length > 20000)throw new InvalidDataException("Expected 1 to 20000 probe frames.");
+            captureFrames=probeInputs.Length;
+        }
         if(File.Exists(Path.Combine(Root,"search-modes.txt")))searchModes=File.ReadAllText(Path.Combine(Root,"search-modes.txt")).Trim().Split(',');
         if(searchModes.Length<1 || searchModes.Any(m=>m!="chain" && m!="beam" && m!="wave"))throw new InvalidOperationException("Invalid smoke search modes.");
         if(timeoutSeconds<30 || timeoutSeconds>1800) throw new ArgumentOutOfRangeException("Native test timeout");
@@ -686,7 +693,8 @@ public sealed class EngineProbe : MonoBehaviour
         if(File.Exists(Path.Combine(Root,"map-save-owner-test.txt"))){var saves=NavigatorSaves();saves.GetProperty("ActiveMapId",Flags).SetValue(null,setup.CustomMapId);saves.GetProperty("StartedFresh",Flags).SetValue(null,false);}
         Call("StartConfiguredRecording",setup);});
     static Type NavigatorSaves()=>AppDomain.CurrentDomain.GetAssemblies().Select(a=>a.GetType("Recharge.Module.Maps.MapSaves")??a.GetType("MapSaves")).First(t=>t!=null);
-    FrameInput InputForFrame(){int fps=rates[rateIndex];var input=new FrameInput{X=1};if(frame>=fps/10&&frame<fps/5)input.Held|=Buttons.Jump;
+    FrameInput InputForFrame(){if(probeInputs!=null)return frame<probeInputs.Length?probeInputs[frame]:default;
+        int fps=rates[rateIndex];var input=new FrameInput{X=1};if(frame>=fps/10&&frame<fps/5)input.Held|=Buttons.Jump;
         if(checkActions){if(frame==fps*7/10)input.Held|=Buttons.Jump;if(frame==fps*6/5)input.Held|=Buttons.Dash;}
         else if(frame==fps*2/5)input.Held|=Buttons.Dash;return PreviewInteractionProbe.Input(frame,input);}
     void NextFrame(){Set("AuthoredInput",InputForFrame());Call(File.Exists(Path.Combine(Root,"trajectory-pu-steps.txt")) && frame%2==0?"StepPu":"Step");}

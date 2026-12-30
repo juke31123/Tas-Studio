@@ -95,6 +95,10 @@ namespace Igtap.Tas.Core.Search
     public sealed class SearchBody
     {
         public string Id = "", Kind = "solid";
+        // The map displays the start pose. Static-only workers must still
+        // stop here because the live body is owned by the game-code worker.
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool PhysicsBox;
         public float MinX, MinY, MaxX, MaxY;
         public MotionVector[] Vertices = Array.Empty<MotionVector>();
         public float Radius;
@@ -108,9 +112,10 @@ namespace Igtap.Tas.Core.Search
         public long Pus;
         public float Scale = 1, FreezeRemaining;
         public int WallJumps, Checkpoint;
+        [JsonIgnore] public int BoxKey;
         [JsonIgnore] public object BackendState;
         public SearchState Copy() => new SearchState { Player = Player.Copy(), Previous = Previous, Phase = Phase, Time = Time,
-            Pus = Pus, Scale = Scale, FreezeRemaining = FreezeRemaining, WallJumps = WallJumps, Checkpoint=Checkpoint, BackendState = BackendState };
+            Pus = Pus, Scale = Scale, FreezeRemaining = FreezeRemaining, WallJumps = WallJumps, Checkpoint=Checkpoint, BoxKey=BoxKey, BackendState = BackendState };
     }
     public sealed class SearchJob
     {
@@ -308,21 +313,64 @@ namespace Igtap.Tas.Core.Search
         {
             var sample=result.Copy();
             if(!sample.Finished){sample.Inputs=Array.Empty<FrameInput>();sample.Path=Array.Empty<MotionVector>();}
-            Write(path,sample,false);
+            // Progress is replaceable telemetry. A locked report must not
+            // abort a checkpoint or consume any of the search's time budget.
+            try { Write(path, sample, false); }
+            catch (Exception error) when (FileUnavailable(error)) { }
         }
-        public static void Write(string path, object value,bool durable=true)
+
+        private static bool FileUnavailable(Exception error) =>
+            error is IOException || error is UnauthorizedAccessException;
+
+        internal static bool IsFileBusy(Exception error) =>
+            error is UnauthorizedAccessException ||
+            error is IOException && ((error.HResult & 0xffff) == 32 || (error.HResult & 0xffff) == 33);
+
+        public static void Write(string path, object value, bool durable = true) =>
+            WriteAtomic(path, value, durable, retryPublish: false);
+
+        // Only the external workers wait for a locked destination. Serialize
+        // the route once and retry the rename, never the simulation.
+        public static void WriteResult(string path, SearchResult result) =>
+            WriteAtomic(path, result, durable: true, retryPublish: true);
+
+        private static void WriteAtomic(string path, object value, bool durable, bool retryPublish)
         {
-            string temporary = path + ".tmp";
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
+            string directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            Directory.CreateDirectory(directory);
+            // Separate publishers must never truncate or delete each other's staging files.
+            string temporary = Path.Combine(directory, Path.GetRandomFileName() + ".tmp");
+            var staging = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            bool published = false;
             try
             {
-                using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var stream = staging)
                 using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 using (var json = new JsonTextWriter(writer) { CloseOutput = false })
                 { JsonSerializer.Create(Settings).Serialize(json, value); json.Flush(); writer.Flush(); stream.Flush(durable); }
-                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                        published = true;
+                        return;
+                    }
+                    catch (Exception error) when (retryPublish && attempt < 6 && IsFileBusy(error))
+                    {
+                        System.Threading.Thread.Sleep(20 << attempt);
+                    }
+                }
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally
+            {
+                if (!published)
+                {
+                    // Cleanup must not mask a serialization or publication failure.
+                    try { File.Delete(temporary); }
+                    catch (Exception error) when (FileUnavailable(error)) { }
+                }
+            }
         }
         public static T Read<T>(string path, long maxBytes = 256L * 1024 * 1024)
         {
@@ -336,8 +384,9 @@ namespace Igtap.Tas.Core.Search
         }
         public static bool TryReadProgress(string path,out SearchResult result)
         {
+            if (!File.Exists(path)) { result = null; return false; }
             try{result=Read<SearchResult>(path);return result!=null;}
-            catch(IOException){result=null;return false;}
+            catch(Exception error) when (FileUnavailable(error)){result=null;return false;}
             catch(JsonException){result=null;return false;}
         }
         public static bool TryInt(string text, int minimum, int maximum, out int value) =>
@@ -348,6 +397,11 @@ namespace Igtap.Tas.Core.Search
         SearchState State { get; }
         void Restore(SearchState snapshot);
         bool Step(FrameInput input, SearchAbilities abilities, out string unsupported);
+    }
+    internal interface IBoxSearchSimulation
+    {
+        bool TryBox(float goalX, out BoxOpportunity box);
+        float BoxLandingX(int index);
     }
     internal interface IWallclipSearchSimulation
     {

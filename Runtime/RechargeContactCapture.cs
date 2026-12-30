@@ -16,6 +16,55 @@ namespace Igtap.Tas.Runtime
         private static T Read<T>(MonoBehaviour script, string field) =>
             (T)(script.GetType().GetField(field, Fields) ?? throw new MissingFieldException(script.GetType().Name, field)).GetValue(script);
 
+        internal static bool IsPhysicsBox(MonoBehaviour script) =>
+            script.GetType().FullName == "Recharge.Module.Maps.MapPhysicsBox" &&
+            script.GetType().Assembly.GetName().Name == "Recharge.Module.Maps";
+
+        // Capture the configured runtime instance, not the editor defaults. A
+        // tiled box has several colliders but only one moving body and latch.
+        internal static JObject PhysicsBox(MonoBehaviour script, Movement player)
+        {
+            var body = Read<Rigidbody2D>(script, "_body");
+            var parts = Read<List<BoxCollider2D>>(script, "Colliders");
+            if (body == null || !body.simulated || body.bodyType != RigidbodyType2D.Dynamic ||
+                parts == null || parts.Count == 0 || parts.Any(c => c == null || !c.isActiveAndEnabled || c.attachedRigidbody != body || c.isTrigger) ||
+                !body.freezeRotation || Math.Abs(Mathf.DeltaAngle(body.rotation, 0)) > .001f)
+                throw new NotSupportedException("Unsupported Recharge physics box body or collider layout.");
+            var normal = Read<Collider2D>(player, "normalCollider") ?? player.GetComponent<Collider2D>();
+            var spawn = Read<Vector2>(script, "_spawnPoint");
+            return new JObject {
+                ["body"] = body.GetInstanceID(), ["colliders"] = new JArray(parts.Select(c => c.GetInstanceID())),
+                ["sleeping"] = body.IsSleeping(), ["damping"] = body.linearDamping,
+                ["mass"] = body.mass, ["gravityScale"] = body.gravityScale, ["refresh"] = body.CompareTag("Ground"),
+                ["restart"] = Read<bool>(script, "_respawnOnRestart"), ["spawnX"] = spawn.x, ["spawnY"] = spawn.y,
+                ["ignorePlayerForce"] = normal != null && (parts[0].forceReceiveLayers.value & (1 << normal.gameObject.layer)) == 0,
+                ["walk"] = Read<bool>(script, "_walkPush"), ["slide"] = Read<bool>(script, "_wallSlidePush"),
+                ["speed"] = Read<float>(script, "_pushSpeed"), ["dash"] = Read<bool>(script, "_dashLaunch"),
+                ["launch"] = Read<float>(script, "_launchForce"), ["launched"] = Read<Movement>(script, "_launchedBy") == player,
+                ["transfer"] = Read<bool>(script, "_boxTransfer"), ["impact"] = Read<bool>(script, "_launchPlayer"),
+                ["hitPlayer"] = Read<Movement>(script, "_impactContact") == player,
+                ["strength"] = Read<float>(script, "_impactStrength"), ["bounce"] = Read<float>(script, "_bounce"),
+                ["inherit"] = Read<bool>(script, "<InheritJump>k__BackingField"),
+                ["inheritScale"] = Read<float>(script, "<InheritStrength>k__BackingField"),
+                ["carried"] = Read<object>(script, "_carrier") != null
+            };
+        }
+
+        internal static bool IsCourseReset(MonoBehaviour script) =>
+            script.GetType().FullName == "Recharge.Module.Maps.MapCourseReset" &&
+            script.GetType().Assembly.GetName().Name == "Recharge.Module.Maps";
+
+        // Navigator's guard suppresses overlapping start gates. Retain the
+        // unsupported contact guard where that extra behaviour is necessary.
+        internal static bool IsIsolatedResetGuard(MonoBehaviour script)
+        {
+            if (script.GetType().FullName != "Recharge.Module.Maps.MapResetGuard") return false;
+            var course = script.GetComponentInParent<courseScript>();
+            if (course == null) return false;
+            var gates = course.GetComponentsInChildren<startGate>(true).SelectMany(g => g.GetComponents<Collider2D>()).ToArray();
+            return !script.GetComponents<Collider2D>().Any(area => gates.Any(g => !g.enabled || area.bounds.Intersects(g.bounds)));
+        }
+
         internal static void AddWitness(SortedDictionary<string, string> fields, MonoBehaviour script)
         {
             string key = "recharge-contact/" + script.GetInstanceID().ToString(CultureInfo.InvariantCulture);

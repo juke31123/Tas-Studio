@@ -40,6 +40,7 @@ namespace IGTAP.EngineSim
         internal int Checkpoint;
         internal MoverFrameState[] Movers;
         internal RechargeContactState[] RechargeContacts;
+        internal byte[] BoxContacts;
         internal double VmanTime,VmanScore;
     }
     public sealed partial class Simulation
@@ -227,7 +228,11 @@ namespace IGTAP.EngineSim
                 StudioSample?.Invoke(pu + 1, "before-pu");
                 Vector3 render = Player.transform.m_Position;
                 bool pendingTransformWrite = Physics.PlayerTransformDirty;
+                Physics.StartBoxStep();
                 _fixedUpdate();
+                // Navigator sweeps from the current body before Unity applies
+                // any pending transform write (including a dash wind-up).
+                Physics.BeforeBoxPhysics(World.FixedDeltaTime);
                 StudioAfterMovement?.Invoke();
                 if (observed != null) StudioSample?.Invoke(pu + 1, "before-physics");
                 // A transform read does not teleport the interpolated body.
@@ -235,12 +240,15 @@ namespace IGTAP.EngineSim
                 Physics.SyncTransforms(); _stepFrom = BodyPosition();
                 BeforeStudioMoverPhysics();
                 Physics.Simulate(World.FixedDeltaTime);
-                _studioInterpolate = !Physics.PlayerTransformDirty;
+                var preSeparation = Physics.PlayerRenderBeforeSeparation;
+                _studioInterpolate = !Physics.PlayerTransformDirty && !preSeparation.HasValue;
                 // Contact callbacks may move the Transform (springs do this).
                 // Native after-physics observers still see the old body pose.
                 // Leave the write pending until the next native sync phase;
                 // synchronising here teleports the body one phase too early.
-                _stepTo = BodyPosition(); _studioPus++;
+                // A box can correct Rigidbody2D.position after Unity writes
+                // the visual transform. Dash wind-up reads that visual pose.
+                _stepTo = preSeparation ?? BodyPosition(); _studioPus++;
                 AfterStudioMoverPhysics();
                 Shop.StudioSyncCurrencies();
                 StudioSample?.Invoke(pu + 1, "after-pu");
@@ -280,6 +288,7 @@ namespace IGTAP.EngineSim
             _studioScheduler.Resume(StudioScheduler.Wait.Frame);
             StepStudioAnimation(nativeDelta);
             FloatingOriginFrame();
+            Physics.CheckBoxDeath();
             KeepRechargeObjectsHidden();
             _studioScheduler.Resume(StudioScheduler.Wait.End);
             _studioScale = Time.timeScale;
@@ -301,6 +310,7 @@ namespace IGTAP.EngineSim
             Animation = _studioAnimation?.State ?? default, AnimationSpeed = Player.animator?.speed ?? 1,
             Interpolate = _studioInterpolate, Movers = CaptureStudioMovers(),Checkpoint=_studioCheckpoint,
             RechargeContacts = CaptureRechargeContacts(),
+            BoxContacts = Physics.CaptureBoxContacts(),
             VmanTime=VmanScript.vmanTimeLeft,VmanScore=VmanScript.vmanScore,
             CoursePaths = _coursePathLists.Select(paths => paths.Select(path => path.Cast<object>().ToArray()).ToArray()).ToArray() };
         public void RestoreStudioState(StudioSnapshot state)
@@ -324,6 +334,7 @@ namespace IGTAP.EngineSim
             VmanScript.vmanTimeLeft=state.VmanTime;VmanScript.vmanScore=state.VmanScore;
             RestoreStudioMovers(state.Movers);
             RestoreRechargeContacts(state.RechargeContacts);
+            Physics.RestoreBoxContacts(state.BoxContacts);
             _studioAnimation?.Restore(state.Animation);
             if (Player.animator != null) Player.animator.speed = state.AnimationSpeed;
             StudioFrameControls.Now = (float)_studioNativeClock.Time; Time.timeScale = _studioScale;

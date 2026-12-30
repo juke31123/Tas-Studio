@@ -237,6 +237,27 @@ namespace Igtap.Tas.Core.Search
                         var saved = fast == null ? sim.State.Copy() : null;
                         var batch = new Batch(); output[index] = batch;
                         int maximum = Math.Min(_options.FrameLimit - parent.Depth, bestDepth - parent.Depth);
+                        if (parent.State.Player.Grounded && sim is RouteSearchSimulation { Boxes: { } boxes } &&
+                            (_options.Abilities & SearchAbilities.Jump) != 0 && !parent.State.Previous.Down(Buttons.Jump) &&
+                            maximum > _job.Fps / 3 && (parent == _root || parent.State.Pus % 5 == 0))
+                        {
+                            var goal = _route.Next(parent.State.Checkpoint);
+                            if (boxes.TryBox(goal.X, out var box))
+                            {
+                                // Keep normal expansion too. Jump height, push duration and
+                                // the takeoff frame all change the landing on a moving box.
+                                int patterns = box.Patterns(parent.State, _options.Abilities);
+                                int trials = parent == _root ? patterns : 1;
+                                for (int i = 0; i < trials && !Stop(); i++)
+                                {
+                                    int pattern = trials == 1 ? (int)(parent.State.Pus / 5 % patterns) : i;
+                                    var approach = new BoxApproach(boxes, box, parent.State.Pus, pattern);
+                                    Evaluate(worker, new Candidate { Resume = parent, FirstFrame = parent.Depth }, true, batch,
+                                        box: approach, boxFrames: Math.Min(maximum, _job.Fps * 2));
+                                }
+                                if (_options.TryWallclips) sim.Restore(parent.State);
+                            }
+                        }
                         if (_options.TryWallclips && sim is IWallclipSearchSimulation techniques)
                             foreach (var rows in techniques.WallclipInputs(maximum))
                             {
@@ -293,15 +314,19 @@ namespace Igtap.Tas.Core.Search
                 }
                 return groups;
             }
-            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain, Batch batch = null, bool wallclipTrial = false)
+            private Batch Evaluate(BeamWorkers.Worker worker, Candidate candidate, bool retain, Batch batch = null, bool wallclipTrial = false,
+                BoxApproach box = null, int boxFrames = 0)
             {
                 batch ??= new Batch(); var sim = worker.Sim; var parent = candidate.Resume ?? _root;
                 sim.Restore(parent.State);
                 var rows = new List<FrameInput>(16); var positions = new List<MotionVector>(16);
-                int end = Math.Min(candidate.FirstFrame + candidate.Inputs.Length, _options.FrameLimit);
+                int end = Math.Min(candidate.FirstFrame + (box == null ? candidate.Inputs.Length : boxFrames), _options.FrameLimit);
                 for (int frame = parent.Depth; frame < end && !Stop(); frame++)
                 {
-                    var input = candidate.Inputs[frame - candidate.FirstFrame]; long before = sim.State.Pus; batch.Frames++;
+                    var input = box == null ? candidate.Inputs[frame - candidate.FirstFrame] :
+                        box.Input(sim.State, _route.Next(sim.State.Checkpoint).X);
+                    long before = sim.State.Pus; batch.Frames++;
+                    bool airborne = box != null && !sim.State.Player.Grounded;
                     bool wasRecentlyJumping = wallclipTrial && sim.State.Player.RecentlyJumped;
                     if (!sim.Step(input, _options.Abilities, out var reason))
                     {
@@ -315,7 +340,7 @@ namespace Igtap.Tas.Core.Search
                     batch.Pus += sim.State.Pus - before; rows.Add(input); positions.Add(sim.State.Player.Position);
                     bool goal = AtGoal(sim.State);
                     bool takeoff = wallclipTrial && !wasRecentlyJumping && sim.State.Player.RecentlyJumped && sim.State.Player.NormalJump;
-                    if (goal || takeoff || rows.Count == 16 || frame + 1 == end)
+                    if (goal || takeoff || (airborne && sim.State.Player.Grounded) || rows.Count == 16 || frame + 1 == end)
                     {
                         parent = new Node { Parent = parent, Rows = rows.ToArray(), Positions = positions.ToArray(), Duration = rows.Count,
                             Depth = frame + 1, Owner = worker.Index, State = sim.State.Copy() };

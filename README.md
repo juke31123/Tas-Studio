@@ -10,7 +10,7 @@ See [section-search release scope](docs/SECTION-SEARCH-RELEASE.md) and
 
 TAS authoring tools for **IGTAP: an Incremental Game That's Also a Platformer**, using the Recharge mod loader.
 
-Author: **Juke**. Current version: **0.23.1**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
+Author: **Juke**. Current version: **0.24.2**. Mod ID: `Tas.Studio`. Entry assembly: `TasStudio.dll`.
 
 ## Features
 
@@ -19,6 +19,7 @@ Author: **Juke**. Current version: **0.23.1**. Mod ID: `Tas.Studio`. Entry assem
 - The in-game **Mods** entry and Tas Studio menu title show the installed version, shared with the loader and desktop labels.
 - **Compact run files** save input changes with explicit start frames/durations, checked against the total frame count. Related state values are grouped, movement/world changes are stored and the starting-world witness is compressed. Inputs, per-frame movement hashes, timing and replay checks remain intact. See [file storage](docs/FILE-STORAGE.md).
 - **Checkpoint map** in Path finder: place and drag numbered circular goals, middle-drag to pan, edit coordinates/radii and reorder points. Beam, Wave and chain searches retain ordered checkpoint progress in every branch and offer whole-route or per-checkpoint time budgets with optional lookahead. Native playback must visit every point in order and finish at the last before acceptance.
+- **Physics boxes** on Navigator maps appear in purple at their starting positions. Beam and Wave can push a box, jump onto it and jump again to gain height. The search uses the map's box settings and your allowed inputs.
 - Local **CashPerLoop** single purchases are supported by the game-code search, with native currency, price, cooldown and local-upgrade witnesses. Other upgrades, buy-max and Vman purchases remain guarded until validated.
 - Dedicated **Path finder** window: choose a start frame, goal point/radius and allowed abilities, then use **Beam search** or **Wave search**. An optional **Exhaustive input chain** mode times a prescribed action sequence. Progress includes archive cells, splices, plateau changes and cached-state replays. Optional frame targets allow a configurable overrun (default 1000 frames). Goal placement happens in the checkpoint map. **Native verification required.** See [coverage and controls](docs/PATH-FINDER.md).
 - **Beam search** keeps diverse reachable states, explores mixed input holds including single frames, and automatically improves found routes with cuts, retiming and splices for the remaining search budget. Shortening passes restart whenever the best route improves; exhausted branches trigger further exploration. Dedicated workers reuse their own native snapshots; progress reports cache and refinement work without re-simulating the preview.

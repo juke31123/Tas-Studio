@@ -222,6 +222,8 @@ namespace IGTAP.EngineSim
 
         private void SendRechargeContact(ColliderState receiver, ColliderState other, int message)
         {
+            if (message == PhaseEnter && _restartBoxes && other.Body == _player &&
+                _resetTriggers?.Contains(receiver.Collider.GetInstanceID()) == true && Live(receiver)) RestartBoxes();
             if (StudioRechargeContacts == null || other.Body != _player || !Live(receiver) ||
                 !StudioRechargeContacts.TryGetValue(receiver.Collider.GetInstanceID(), out var contacts)) return;
             bool playerTag = other.Collider.CompareTag("Player");

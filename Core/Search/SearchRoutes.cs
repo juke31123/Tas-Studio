@@ -35,8 +35,10 @@ namespace Igtap.Tas.Core.Search
         internal readonly struct ArrivalKey : IEquatable<ArrivalKey>
         {
             private readonly int _x, _y, _vx, _vy, _movement, _phase;
-            public ArrivalKey(MotionVector position, MotionVector velocity, int movement, double phase)
+            private readonly int _boxes;
+            public ArrivalKey(MotionVector position, MotionVector velocity, int movement, double phase, int boxes = 0)
             {
+                _boxes = boxes;
                 _x = (int)Math.Floor(position.X / 12); _y = (int)Math.Floor(position.Y / 12);
                 _vx = (int)Math.Floor(velocity.X / 90); _vy = (int)Math.Floor(velocity.Y / 90);
                 _movement = movement; _phase = (int)(phase * 250);
@@ -46,12 +48,12 @@ namespace Igtap.Tas.Core.Search
                 var p = state.Player;
                 int movement = (p.FacingRight ? 1 : 0) | (p.Grounded ? 2 : 0) | (p.OnWall ? 4 : 0) | (p.Dashing ? 8 : 0)
                     | (p.AirDashes << 4) | (p.AirJumps << 8) | ((state.WallJumps + 1) << 12);
-                return new ArrivalKey(p.Position, p.Velocity, movement, state.Phase);
+                return new ArrivalKey(p.Position, p.Velocity, movement, state.Phase, state.BoxKey);
             }
             public bool Equals(ArrivalKey k) => _x == k._x && _y == k._y && _vx == k._vx && _vy == k._vy &&
-                _movement == k._movement && _phase == k._phase;
+                _movement == k._movement && _phase == k._phase && _boxes == k._boxes;
             public override bool Equals(object obj) => obj is ArrivalKey key && Equals(key);
-            public override int GetHashCode() => HashCode.Combine(_x, _y, _vx, _vy, _movement, _phase);
+            public override int GetHashCode() => HashCode.Combine(_x, _y, _vx, _vy, _movement, _phase) ^ _boxes;
         }
 
         private readonly int _count;

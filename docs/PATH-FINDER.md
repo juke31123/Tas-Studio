@@ -6,6 +6,27 @@ and CPU and GPU settings. **Results** shows progress and copyable search details
 The search and verification buttons are available from every page. Hover over
 a control for an explanation.
 
+## Physics boxes
+
+Pause on a Navigator map and open **Checkpoint map**. Purple outlines show
+the physics boxes at the captured start, including boxes you already moved.
+Place a checkpoint on the ledge you want to reach. Leave **Jump** enabled
+to try stepping onto a box and jumping again. Enable **Dash** if the map
+allows dash launches and you want to use one.
+
+Beam and Wave read each box's live settings automatically. You can use a
+non-pushable box as a step. For pushable boxes, the search varies the length
+of the push based on the distance to the box and its configured speed.
+Launch attempts use the box's launch force and require an available dash.
+Beam tries these approaches near boxes during the search. Wave tries them at
+the start of a section. Both evaluate ordinary inputs with the same physics
+as input chains. Saving a checkpoint map saves the goals and zones.
+The box positions come from the paused TAS each time you search.
+
+Use **Verify candidate in game** before accepting the route. Small differences
+in contact timing can change a landing. Zipper carries are outside the current
+simulation. The static fallback cannot simulate moving boxes.
+
 ## Checkpoint map and timeline
 
 **Save map...** writes a named `.tasmap` file with the ordered checkpoints,

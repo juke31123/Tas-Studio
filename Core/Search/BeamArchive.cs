@@ -9,11 +9,13 @@ namespace Igtap.Tas.Core.Search
         // Quantized diversity, not a cache key for reusing simulation results.
         private readonly struct Variant : IEquatable<Variant>
         {
+            private readonly int _boxes;
             private readonly int _x, _y, _vx, _vy, _mx, _my, _dash, _jump, _wall, _mode, _cooldown, _lock, _coyote, _dashTime, _ix, _iy, _held, _edges, _scale, _epoch, _phaseGroup, _checkpoint;
             private readonly long _phase;
             internal Variant(Node node, float quantum, float velocityQuantum)
             {
                 var s = node.State; var p = s.Player;
+                _boxes = s.BoxKey;
                 _x = (int)Math.Floor(p.Position.X / quantum); _y = (int)Math.Floor(p.Position.Y / quantum);
                 _vx = (int)Math.Floor(p.Velocity.X / velocityQuantum); _vy = (int)Math.Floor(p.Velocity.Y / velocityQuantum);
                 _mx = (int)Math.Floor(p.Momentum.X / 250); _my = (int)Math.Floor(p.Momentum.Y / 250);
@@ -28,9 +30,9 @@ namespace Igtap.Tas.Core.Search
                 _phaseGroup = (int)Math.Round(s.Phase * 1000000);
                 _checkpoint=s.Checkpoint;
             }
-            internal bool SameMotion(Variant other) => _mode == other._mode && _dash == other._dash && _jump == other._jump && _wall == other._wall &&
+            internal bool SameMotion(Variant other) => _boxes == other._boxes && _mode == other._mode && _dash == other._dash && _jump == other._jump && _wall == other._wall &&
                 _mx == other._mx && _my == other._my && Math.Sign(_vy) == Math.Sign(other._vy) && _phaseGroup == other._phaseGroup && _scale == other._scale && _checkpoint==other._checkpoint;
-            public bool Equals(Variant o) => _x == o._x && _y == o._y && _vx == o._vx && _vy == o._vy && _mx == o._mx && _my == o._my &&
+            public bool Equals(Variant o) => _boxes == o._boxes && _x == o._x && _y == o._y && _vx == o._vx && _vy == o._vy && _mx == o._mx && _my == o._my &&
                 _dash == o._dash && _jump == o._jump && _wall == o._wall && _mode == o._mode && _cooldown == o._cooldown && _lock == o._lock &&
                 _coyote == o._coyote && _dashTime == o._dashTime && _ix == o._ix && _iy == o._iy && _held == o._held && _edges == o._edges &&
                 _scale == o._scale && _phase == o._phase && _epoch == o._epoch && _checkpoint==o._checkpoint;
@@ -38,7 +40,7 @@ namespace Igtap.Tas.Core.Search
             public override int GetHashCode()
             {
                 unchecked { int h = _x * 397 ^ _y; h = h * 31 + _vx; h = h * 31 + _vy; h = h * 31 + _mx; h = h * 31 + _my;
-                    h = h * 31 + _dash; h = h * 31 + _jump; h = h * 31 + _wall; h = h * 31 + _mode; h = h * 31 + _cooldown;
+                    h ^= _boxes; h = h * 31 + _dash; h = h * 31 + _jump; h = h * 31 + _wall; h = h * 31 + _mode; h = h * 31 + _cooldown;
                     h = h * 31 + _lock; h = h * 31 + _coyote; h = h * 31 + _dashTime; h = h * 31 + _ix; h = h * 31 + _iy;
                     h = h * 31 + _held; h = h * 31 + _edges; h = h * 31 + _scale; h = h * 31 + _phase.GetHashCode(); h=h*31+_checkpoint; return h * 31 + _epoch; }
             }

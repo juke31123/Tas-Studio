@@ -11,6 +11,10 @@ namespace IGTAP.EngineSim
         [ThreadStatic] private static Dictionary<InputAction, int> _actions;
         [ThreadStatic] public static int Held, Press, Release;
         [ThreadStatic] public static float Delta, UnscaledDelta, Now;
+        [ThreadStatic] public static Func<UnityEngine.Collider2D, bool> PlainBox;
+        [ThreadStatic] public static Func<bool> BoxJump;
+        public static bool IsPlainBox(UnityEngine.Collider2D hit) => PlainBox?.Invoke(hit) == true;
+        public static bool TryBoxJump(bool history) => history && BoxJump?.Invoke() == true;
         public static void Bind(InputAction action, int button)
         {
             if (action == null) throw new InvalidOperationException("A movement InputAction was not reconstructed.");
@@ -19,7 +23,7 @@ namespace IGTAP.EngineSim
         public static bool IsHeld(InputAction action) => _actions != null && _actions.TryGetValue(action, out int flag) && (Held & flag) != 0;
         public static bool IsPressed(InputAction action) => _actions != null && _actions.TryGetValue(action, out int flag) && (Press & flag) != 0;
         public static bool IsReleased(InputAction action) => _actions != null && _actions.TryGetValue(action, out int flag) && (Release & flag) != 0;
-        public static void Reset() { _actions = new Dictionary<InputAction, int>(); Held = Press = Release = 0; Delta = UnscaledDelta = Now = 0; }
+        public static void Reset() { _actions = new Dictionary<InputAction, int>(); Held = Press = Release = 0; Delta = UnscaledDelta = Now = 0; PlainBox = null; BoxJump = null; }
     }
 }
 

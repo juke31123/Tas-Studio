@@ -65,6 +65,9 @@ internal static class CustomMapTests
             Check(!CustomMapPhysics.Matches("body/velocity/x",Float(0),Float(.000001f),false),"Built-in map prefix checks remain bit exact.");
             Check(!CustomMapPhysics.Matches("player/momentum/x",Float(0),Float(.000001f),true)&&!CustomMapPhysics.Matches("vman/time","0","1",true),"Movement state and clocks never use custom-map body tolerances.");
             Check(!CustomMapPhysics.Matches("body/velocity/x",Float(0),Float(float.NaN),true),"Non-finite custom-map physics residuals are rejected.");
+            Check(CustomMapPhysics.Matches("physics-box/-123/velocity/y",Float(0),Float(1e-14f),true),"A resting box can have a tiny vertical contact residual.");
+            Check(!CustomMapPhysics.Matches("physics-box/-123/position/x",Float(0),Float(.01f),true),"A displaced physics box still rejects a prefix.");
+            Check(!CustomMapPhysics.Matches("physics-box/-123/launch",Float(0),Float(1e-14f),true),"Box gameplay flags are exact.");
             PrefixChecks(Check,Reject);
             RenderRoundingChecks(Check,Reject);
         }

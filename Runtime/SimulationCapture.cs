@@ -46,13 +46,21 @@ namespace Igtap.Tas.Runtime
         private static upgradeBox[] _boxes=Array.Empty<upgradeBox>();
         private static localUpgrades[] _upgrades=Array.Empty<localUpgrades>();
         private static MonoBehaviour[] _rechargeContacts = Array.Empty<MonoBehaviour>();
+        private static Rigidbody2D[] _physicsBoxes = Array.Empty<Rigidbody2D>();
         private sealed class RestHistory { public int Pus; public bool Awake; public Vector2 Position; public float Rotation; }
         private static readonly Dictionary<Rigidbody2D,RestHistory> MoverRest = new Dictionary<Rigidbody2D,RestHistory>();
         private static readonly FieldInfo MoverBody = typeof(PlatformMover).GetField("body", BindingFlags.Instance | BindingFlags.NonPublic);
         public static void BeginHistory() { MoverRest.Clear(); _historyMovers = null; }
         public static bool CollectHistory;
         public static void ResetHistory()
-        { _historyBody = null; _historyMovers = null; _origin = null; _pending = _historyValid = CollectHistory = false; _orbs = Array.Empty<JiggleDropScript>(); _movers = Array.Empty<PlatformMover>(); _springs = Array.Empty<SpringScript>(); _boxes=Array.Empty<upgradeBox>(); _upgrades=Array.Empty<localUpgrades>(); MoverRest.Clear(); SimulationCoroutineCapture.Clear(); }
+        {
+            _historyBody = null; _historyMovers = null; _origin = null;
+            _pending = _historyValid = CollectHistory = false;
+            _orbs = Array.Empty<JiggleDropScript>(); _movers = Array.Empty<PlatformMover>();
+            _springs = Array.Empty<SpringScript>(); _boxes = Array.Empty<upgradeBox>();
+            _physicsBoxes = Array.Empty<Rigidbody2D>(); _upgrades = Array.Empty<localUpgrades>();
+            MoverRest.Clear(); SimulationCoroutineCapture.Clear();
+        }
         public static void ObserveBeforePhysics()
         {
             var s = GamePatches.Session; _pending = false;
@@ -166,7 +174,31 @@ namespace Igtap.Tas.Runtime
             var rechargeContacts = new JArray();
             world["rechargeContacts"] = rechargeContacts;
             var handledContacts = new Dictionary<MonoBehaviour, JObject>();
-            bool hasPhysicsBoxes = allComponents.Any(c => c.GetType().FullName == "Recharge.Module.Maps.MapPhysicsBox");
+            var physicsBoxes = allComponents.OfType<MonoBehaviour>().Where(c => c.isActiveAndEnabled && RechargeContactCapture.IsPhysicsBox(c)).ToArray();
+            bool hasPhysicsBoxes = physicsBoxes.Length > 0;
+            _physicsBoxes = physicsBoxes.Select(box => box.GetComponent<Rigidbody2D>()).ToArray();
+            var gateIds = new HashSet<int>();
+            var boxResetScripts = new HashSet<MonoBehaviour>();
+            if (hasPhysicsBoxes)
+            {
+                world["rechargePhysicsBoxes"] = new JArray(physicsBoxes.Select(box => RechargeContactCapture.PhysicsBox(box, session.Adapter.Player)));
+                var scripts = allComponents.OfType<MonoBehaviour>().Where(c => c.isActiveAndEnabled).ToArray();
+                // A custom zipper can also reset at a course gate. Do not
+                // claim to simulate such a gate with box resets alone.
+                if (!scripts.Any(s => s.GetType().FullName == "Recharge.Module.Maps.MapZipMotion" &&
+                    (s.GetType().GetProperty("ResetCourse")?.GetValue(s) as bool? ?? true)))
+                {
+                    foreach (var gate in scripts.Where(RechargeContactCapture.IsCourseReset))
+                    {
+                        boxResetScripts.Add(gate);
+                        foreach (var guard in gate.GetComponents<MonoBehaviour>())
+                            if (guard != null && RechargeContactCapture.IsIsolatedResetGuard(guard)) boxResetScripts.Add(guard);
+                        foreach (var trigger in gate.GetComponents<Collider2D>())
+                            if (trigger.isTrigger) gateIds.Add(trigger.GetInstanceID());
+                    }
+                    world["rechargeBoxResetTriggers"] = new JArray(gateIds.OrderBy(id => id));
+                }
+            }
             var vanillaZippers = new HashSet<MonoBehaviour>();
             var hiddenKeepers = new HashSet<MonoBehaviour>();
             var hiddenObjects = new JArray();
@@ -208,7 +240,8 @@ namespace Igtap.Tas.Runtime
                         var mechanics=collider.GetComponentsInParent<MonoBehaviour>(true).Where(script=>script!=null&&script.enabled&&
                             (AssemblyName(script.GetType())=="Recharge.Module.Maps"||AssemblyName(script.GetType())=="RechargeMaps")&&
                             !new[]{"MapFinishLog","MapCloneVisibility","MapCreditsShow","MapZoneArtKeeper","MapPlatformTint"}.Contains(script.GetType().Name) &&
-                            !vanillaZippers.Contains(script) && !hiddenKeepers.Contains(script));
+                            !vanillaZippers.Contains(script) && !hiddenKeepers.Contains(script) && !physicsBoxes.Contains(script) &&
+                            !boxResetScripts.Contains(script));
                         HashSet<string> unresolved = null;
                         foreach (var script in mechanics)
                         {
@@ -349,6 +382,14 @@ namespace Igtap.Tas.Runtime
             SimulationFieldCapture.AddRandom(sample.Fields, UnityEngine.Random.state);
             SimulationFieldCapture.AddEconomy(sample.Fields, globalStats.currencyLookup, globalStats.globalUpgradeDict);
             foreach (var contact in _rechargeContacts) if (contact != null) RechargeContactCapture.AddWitness(sample.Fields, contact);
+            foreach (var box in _physicsBoxes)
+            {
+                if (box == null) continue;
+                string key = "physics-box/" + box.GetInstanceID().ToString(CultureInfo.InvariantCulture);
+                var at = box.position; var velocity = box.linearVelocity;
+                SimulationFieldCapture.AddVector(sample.Fields, key + "/position", at.x, at.y);
+                SimulationFieldCapture.AddVector(sample.Fields, key + "/velocity", velocity.x, velocity.y);
+            }
             if(VmanScript.isCurrentlyVman)SimulationFieldCapture.AddVman(sample.Fields,VmanScript.vmanTimeLeft,VmanScript.vmanScore);
             foreach(var box in _boxes)if(box!=null)SimulationFieldCapture.AddCashBox(sample.Fields,box,box.GetInstanceID());
             foreach(var upgrades in _upgrades)if(upgrades!=null)SimulationFieldCapture.AddLocalUpgrades(sample.Fields,upgrades,upgrades.GetInstanceID());

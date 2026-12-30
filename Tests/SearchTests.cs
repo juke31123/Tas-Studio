@@ -222,12 +222,47 @@ internal static class SearchTests
             File.WriteAllText(jobPath,bytes);
             var loop=new object[1];loop[0]=loop;
             Reject(()=>SearchFiles.Write(jobPath,loop),"Serialization errors abort atomic streaming export");
-            Check(File.ReadAllText(jobPath)==bytes && !File.Exists(jobPath+".tmp"),"Failed streaming export preserves the old file and removes the temporary file.");
+            Check(File.ReadAllText(jobPath)==bytes && !Directory.EnumerateFiles(path,"*.tmp").Any(),"Failed streaming export preserves the old file and removes the temporary file.");
             var progress=new SearchResult {BestFrames=2,Inputs=new[]{new FrameInput{X=1}},Path=new[]{new MotionVector(1,2)}};
             string progressPath=Path.Combine(path,"progress.json");SearchFiles.WriteProgress(progressPath,progress);
             var compact=SearchFiles.Read<SearchResult>(progressPath);
             Check(compact.BestFrames==2 && compact.Inputs.Length==0 && compact.Path.Length==0,"Live progress retains metrics without repeatedly serializing the candidate.");
             Check(progress.Inputs.Length==1 && progress.Path.Length==1,"Compact progress never mutates the solver's candidate.");
+            var later = progress.Copy();
+            later.Evaluated = 7477459;
+            later.ActiveCheckpoint = 8;
+            if (OperatingSystem.IsWindows())
+            {
+                // This reader allows other readers, but blocks ReplaceFile on Windows.
+                using (File.Open(progressPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    SearchFiles.WriteProgress(progressPath, later);
+                    Check(SearchFiles.Read<SearchResult>(progressPath).Evaluated == 0,
+                        "A busy progress file keeps its last complete snapshot without aborting the solver.");
+                    SearchFiles.WriteResult(Path.Combine(path, "result.json"), new SearchResult { Finished = true, Evaluated = later.Evaluated });
+                    Check(SearchFiles.Read<SearchResult>(Path.Combine(path, "result.json")).Evaluated == later.Evaluated,
+                        "A locked progress report cannot block the independent final result.");
+                }
+                using (File.Open(progressPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Check(!SearchFiles.TryReadProgress(progressPath, out _), "Exclusive access skips live polling.");
+                    Reject(() => SearchFiles.Write(progressPath, later), "Required writes still report locks");
+                }
+                string final = Path.Combine(path, "result.json");
+                using var hold = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var release = new System.Threading.Thread(() => { System.Threading.Thread.Sleep(80); hold.Dispose(); });
+                release.Start();
+                try { SearchFiles.WriteResult(final, new SearchResult { Finished = true, BestFrames = 77 }); }
+                finally { release.Join(); }
+                Check(SearchFiles.Read<SearchResult>(final).BestFrames == 77, "Publish the final result when a short lock clears.");
+            }
+            Check(!Directory.EnumerateFiles(path,"*.tmp").Any(), "Blocked replacements leave no staging files behind.");
+            File.WriteAllText(progressPath + ".tmp", "another writer");
+            SearchFiles.WriteProgress(progressPath, later);
+            Check(SearchFiles.TryReadProgress(progressPath, out var resumed) && resumed.ActiveCheckpoint == 8 &&
+                resumed.Evaluated == later.Evaluated, "The next live report catches up after a skipped publication.");
+            Check(File.ReadAllText(progressPath + ".tmp") == "another writer", "Never delete a different publisher's staging file.");
+            File.Delete(progressPath + ".tmp");
             progress.Finished=true;SearchFiles.WriteProgress(progressPath,progress);
             Check(SearchFiles.Read<SearchResult>(progressPath).Inputs.Length==1,"Finished progress retains a complete fallback candidate.");
             Check(SearchFiles.TryReadProgress(progressPath,out var live) && live.Finished,"A complete progress report is readable.");

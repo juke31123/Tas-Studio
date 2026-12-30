@@ -8,6 +8,28 @@ using Igtap.Tas.Core.Search;
 
 internal static class BeamSearchTests
 {
+    private sealed class BoxTarget : ISearchSimulation, IBoxSearchSimulation
+    {
+        public SearchState State { get; private set; } = new SearchState();
+        public int Reads;
+        public void Restore(SearchState state) => State = state.Copy();
+        public bool TryBox(float goalX, out BoxOpportunity box)
+        {
+            Reads++;
+            box = new BoxOpportunity(0, Math.Sign(goalX), 52.5f, 64, 210, 0);
+            return true;
+        }
+        public float BoxLandingX(int index) => -100;
+        public bool Step(FrameInput input, SearchAbilities abilities, out string reason)
+        {
+            reason = null;
+            State.Previous = input;
+            State.Pus++;
+            State.Player.Position = new MotionVector(-10, 0);
+            return true;
+        }
+    }
+
     private sealed class Counts
     {
         internal long Steps, Captures, Restores;
@@ -77,6 +99,61 @@ internal static class BeamSearchTests
     {
         int checks = 0;
         void Check(bool condition, string why) { if (!condition) throw new Exception(why); checks++; }
+        var target = new BoxTarget();
+        target.TryBox(-100, out var normal);
+        var approach = new BoxApproach(target, normal, 200, 3);
+        var state = new SearchState { Pus = 200, BoxKey = 123 };
+        state.Player.Grounded = true;
+        Check(approach.Input(state, 40).X == -1 && !approach.Input(state, 40).Down(Buttons.Jump), "Walk toward the box before jumping.");
+        state.Pus += 14;
+        Check(approach.Input(state, 40).Down(Buttons.Jump), "Box push duration uses PUs, independent of movie FPS.");
+        state.Player.Grounded = false;
+        state.Pus += 6;
+        Check(!approach.Input(state, 40).Down(Buttons.Jump), "Release jump in the air.");
+        state.Player.Grounded = true;
+        Check(approach.Input(state, 40).Down(Buttons.Jump) && approach.Input(state, 40).X == 1, "Jump toward the goal only after landing.");
+        var fixedBox = new BoxOpportunity(0, 1, 52.5f, 64, 0, 0);
+        const SearchAbilities both = SearchAbilities.Jump | SearchAbilities.Dash;
+        state.Player.AirDashes = 1;
+        Check(fixedBox.Patterns(state, both) == 3 && normal.Patterns(state, both) == 8,
+            "Fixed boxes are jump targets without walk or dash proposals.");
+        var slowPush = new BoxOpportunity(0, 1, 52.5f, 64, 52.5f, 0);
+        var fastPush = new BoxOpportunity(0, 1, 52.5f, 64, 420, 0);
+        Check(!new BoxApproach(target, slowPush, 200, 3).Input(state, 40).Down(Buttons.Jump) &&
+            new BoxApproach(target, fastPush, 200, 3).Input(state, 40).Down(Buttons.Jump),
+            "A slower push needs more physics updates before takeoff.");
+        var slowLaunch = new BoxOpportunity(0, -1, 52.5f, 64, 0, 412.5f);
+        var fastLaunch = new BoxOpportunity(0, 1, 52.5f, 64, 0, 3300);
+        Check(slowLaunch.Patterns(state, both) == 5 && slowLaunch.Patterns(state, SearchAbilities.Jump) == 3,
+            "Dash-only boxes honor the search permissions independently of walking.");
+        state.Player.AirDashes = 0;
+        Check(fastLaunch.Patterns(state, both) == 3, "Dash trials need a charge.");
+        state.Player.AirDashes = 1;
+        state.Player.DashCooldown = 1;
+        Check(fastLaunch.Patterns(state, both) == 3, "Skip launches during cooldown.");
+        state.Player.DashCooldown = 0;
+        var left = new BoxApproach(target, slowLaunch, state.Pus, 3);
+        var right = new BoxApproach(target, fastLaunch, state.Pus, 3);
+        var launchLeft = left.Input(state, 40);
+        var launchRight = right.Input(state, 40);
+        Check(launchLeft.X == -1 && launchRight.X == 1 && launchLeft.Down(Buttons.Dash) && launchRight.Down(Buttons.Dash) &&
+            !left.Input(state, 40).Down(Buttons.Dash), "Launch toward the box with a single input frame even between PUs.");
+        state.Pus += 5;
+        Check(!left.Input(state, 40).Down(Buttons.Jump) && right.Input(state, 40).Down(Buttons.Jump),
+            "Launch force affects follow-up timing.");
+        var moved = state.Copy();
+        Check(moved.BoxKey == 123, "Copies keep the physics box layout.");
+        moved.BoxKey++;
+        Check(!SearchRoutes.ArrivalKey.From(state).Equals(SearchRoutes.ArrivalKey.From(moved)), "A pushed box makes a distinct checkpoint arrival.");
+        foreach (bool jump in new[] { false, true })
+        {
+            var boxJob = Job(60);
+            boxJob.Fps = 50; boxJob.Options.Workers = 1; boxJob.Options.GoalX = -10;
+            boxJob.Start.Player.Grounded = true; boxJob.Options.Abilities = jump ? SearchAbilities.Jump : SearchAbilities.None;
+            target.Restore(boxJob.Start); target.Reads = 0;
+            new SectionSearch().Run(boxJob, () => false, null, _ => target);
+            Check((target.Reads > 0) == jump, "Beam forwards box queries through checkpoint tracking and honors Jump permission.");
+        }
         var detour = Job(); var counts = new Counts(); int publications = 0;
         var route = new SectionSearch().Run(detour, () => false, _ => publications++, j => new Sim(j, counts, 0));
         Check(route.Inputs.Length > 0, "Archive-guided Beam finds a route that initially moves away from its goal.");

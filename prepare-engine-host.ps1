@@ -54,6 +54,8 @@ $escapedGpu = [System.Security.SecurityElement]::Escape((Join-Path $hostRoot 'Gp
     <Compile Include="$escapedCompatibility\FrameEconomy.cs" />
     <Compile Include="$escapedCompatibility\FrameCoverage.cs" />
     <Compile Include="$escapedCompatibility\FrameRechargeContacts.cs" />
+    <Compile Include="$escapedCompatibility\FramePhysicsBoxes.cs" />
+    <Compile Include="$escapedCompatibility\FrameBoxCast.cs" />
     <Compile Include="$escapedCompatibility\FrameSearch.cs" />
     <Compile Include="$escapedCompatibility\FrameCheckpoints.cs" />
     <Compile Include="$escapedCore\Simulation\NativeFrameClock.cs" />
@@ -75,7 +77,7 @@ $prep = $prep.Remove($readOffset, $readGame.Length).Insert($readOffset,
     'string source = RechargeAssemblySource.SelectFile(managedDir);' + "`n" +
     '        using AssemblyDefinition game = Load(managedDir, source);' + "`n" +
     '        RechargeAssemblySource.AddSurfaceWitness(game, managedDir, source);')
-$prep = $prep.Replace($writeGame, $writeGame + "`n" +
+$prep = $prep.Replace($writeGame, 'RechargeAssemblySource.WireBoxes(module, shimModule);' + "`n" + $writeGame + "`n" +
     '        File.WriteAllText(Path.Combine(outDir, "game-source.sha256"), RechargeAssemblySource.Hash(Path.Combine(managedDir, source)));')
 [IO.File]::WriteAllText($prepPath, $prep)
 
@@ -192,6 +194,39 @@ $physics=$physics.Replace($bodyWritten,$bodyWritten + "`n" + '                St
 $allowSleep='allowSleep = true,'
 if(($physics.Split([string[]]@($allowSleep),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected body sleep policy.' }
 $physics=$physics.Replace($allowSleep,'allowSleep = rb.sleepMode != RigidbodySleepMode2D.NeverSleep,')
+# For a force-filtered player/box pair Navigator's sweep and separation
+# handle the contact. Applying the solver impulse as well moves the visual
+# pose before dash wind-up. Keep manifolds, terrain and box/box solves.
+$dynamics = Join-Path $cache 'enginesim\Box2D\src\Dynamics'
+$bodyPath = Join-Path $dynamics 'Bodies\Body.cs'
+$bodySource = [IO.File]::ReadAllText($bodyPath)
+$solvePath = Join-Path $dynamics 'Contacts\ContactSolver.cs'
+$solve = [IO.File]::ReadAllText($solvePath)
+if (!$bodySource.Contains('public float m_invMass;') -or ([regex]::Matches($solve,'invMass[AB] = body[AB]\.m_invMass;')).Count -ne 4) {
+    throw 'Unexpected box contact solver layout.'
+}
+[IO.File]::WriteAllText($bodyPath, $bodySource.Replace('public float m_invMass;', 'public float m_invMass;
+        public b2Body StudioIgnoredForceSource;'))
+$solve = $solve.Replace('invMassA = bodyA.m_invMass;', 'invMassA = bodyA.StudioIgnoredForceSource == bodyB || bodyB.StudioIgnoredForceSource == bodyA ? 0f : bodyA.m_invMass;')
+$solve = $solve.Replace('invMassB = bodyB.m_invMass;', 'invMassB = bodyB.StudioIgnoredForceSource == bodyA || bodyA.StudioIgnoredForceSource == bodyB ? 0f : bodyB.m_invMass;')
+[IO.File]::WriteAllText($solvePath, $solve)
+$physics = $physics.Replace('public int Layer, ContactMask, Id;', 'public int Layer, ContactMask, Id; public StudioBox Box;')
+$skipContact = '                if (!touching) continue;'
+if ($physics.Split([string[]]@($skipContact), [StringSplitOptions]::None).Length -ne 2) { throw 'Unexpected box contact dispatch layout.' }
+$physics = $physics.Replace($skipContact, '                if (!touching)
+                {
+                    if (sa.Box != null && sb.Box != null && c.m_toiCount > 0 && !_touching.Contains(pair))
+                        TransientBoxImpact(sa, sb);
+                    continue;
+                }')
+$physics = $physics.Replace('return (a.ContactMask &', 'if (a.Box != null || b.Box != null) return BoxFilter(a, b); return (a.ContactMask &')
+$physics = $physics.Replace('p.A.Handlers[message].Length > 0 ?', 'p.A.Box != null || p.A.Handlers[message].Length > 0 ?')
+$physics = $physics.Replace('p.B.Handlers[message].Length > 0 ?', 'p.B.Box != null || p.B.Handlers[message].Length > 0 ?')
+$dispatchBox = 'if (b != null) Call(p.B, message, b);'
+if (!$physics.Contains($dispatchBox)) { throw 'Unexpected box contact callback layout.' }
+$physics = $physics.Replace($dispatchBox, $dispatchBox + '
+            if (message != 5 && p.A.Box != null) BoxContact(p.A, p.B, a, message == 3);
+            if (message != 5 && p.B.Box != null) BoxContact(p.B, p.A, b, message == 3);')
 [IO.File]::WriteAllText($physicsPath, $physics)
 $contactManagerPath=Join-Path $cache 'enginesim\Box2D\src\Dynamics\World\ContactManager.cs'
 $contactManager=[IO.File]::ReadAllText($contactManagerPath)
@@ -277,6 +312,12 @@ $solverPath = Join-Path $cache 'enginesim\Runtime\OfflineSolver.cs'
 $solver = [IO.File]::ReadAllText($solverPath)
 $loop = '                while (!_owner._stop && !_owner.Spent)'
 $wallclipRoot = @'
+                if (_sim.StudioBoxSeeds != null)
+                    foreach (var rows in _sim.StudioBoxSeeds)
+                    {
+                        if (_owner._stop || _owner.Spent) break;
+                        Try(rows, "physics box");
+                    }
                 foreach (var wallclip in _sim.StudioWallclipRootTrials())
                 {
                     if (_owner._stop || _owner.Spent) break;

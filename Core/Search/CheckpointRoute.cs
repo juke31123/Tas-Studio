@@ -50,6 +50,7 @@ namespace Igtap.Tas.Core.Search
         internal RouteSearchSimulation(ISearchSimulation inner,CheckpointRoute route)
         {_inner=inner;_route=route;_progress=route.Advance(0,inner.State.Player.Position);inner.State.Checkpoint=_progress;}
         public SearchState State=>_inner.State;
+        internal IBoxSearchSimulation Boxes => _inner as IBoxSearchSimulation;
         public SearchCacheStatistics CacheStatistics=>(_inner as IBranchSearchSimulation)?.CacheStatistics??default;
         public FrameInput[][] WallclipInputs(int framesRemaining) =>
             (_inner as IWallclipSearchSimulation)?.WallclipInputs(framesRemaining) ?? Array.Empty<FrameInput[]>();

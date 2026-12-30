@@ -33,6 +33,7 @@ namespace IGTAP.EngineSim
         public Action<IReadOnlyList<InputTick>, int, int, Vector2, float, bool> StudioSearchTrail;
 
         public void ConfigureStudioWallclips(Func<int, List<InputTick>[]> inputs) => _studioWallclipInputs = inputs;
+        public List<List<InputTick>> StudioBoxSeeds;
 
         internal List<InputTick>[] StudioWallclipRootTrials()
         {

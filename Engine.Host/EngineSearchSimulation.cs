@@ -13,7 +13,7 @@ using Igtap.Tas.Runtime;
 using UnityEngine;
 using ClimbEntry = Igtap.Tas.Core.Search.WallclipInputs.ClimbEntry;
 
-internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation
+internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation, IBoxSearchSimulation
 {
     // Nodes shared by a beam contain immutable input history, not another
     // worker's engine objects. Each worker reconstructs/caches its own states.
@@ -543,6 +543,14 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         else if (player.airDashesLeft > _beforeOrbDashes || player.airJumpsLeft > _beforeOrbJumps)
             _policyFailure ??= "Refill orbs are disabled for this search.";
     }
+    public bool TryBox(float goalX, out BoxOpportunity box)
+    {
+        var face = _simulation.Physics.NearbyBox(goalX + _simulation.WorldOriginInScene.x, out var data);
+        box = new BoxOpportunity(face, data.Direction, data.Gap, data.Height, data.PushSpeed, data.LaunchSpeed);
+        return face >= 0;
+    }
+    public float BoxLandingX(int index) => _simulation.Physics.BoxLandingX(index) - _simulation.WorldOriginInScene.x;
+
     private void ReadState(FrameInput previous)
     {
         var p=_simulation.Player; var body=_simulation.Physics.PlayerBody(); var origin=_simulation.WorldOriginInScene;
@@ -551,6 +559,7 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         if(State==null)State=new SearchState();
         State.Previous=previous;State.Phase=_simulation.StudioPhase;State.Time=_simulation.StudioNativeTime;State.Pus=_simulation.StudioPus;
         State.Scale=UnityEngine.Time.timeScale;State.BackendState=_history;State.WallJumps=p.wallJumpsLeft;
+        State.BoxKey=_simulation.Physics.StudioBoxKey();
         var motion=State.Player;
         motion.Position=new MotionVector(body.px-origin.x,body.py-origin.y);motion.Velocity=new MotionVector(body.vx,body.vy);
         motion.Momentum=new MotionVector(p.momentum.x,p.momentum.y);motion.Grounded=p.onGround;motion.Dashing=p.dashActive;

@@ -22,6 +22,8 @@ internal static class WaveSearch
         var forced=options.Checkpoints.Length==0?null:new OfflineSolver.ForcedPath();
         if(forced!=null)foreach(var checkpoint in options.Checkpoints)forced.Via.Add(new OfflineSolver.Box(new WorldPos(checkpoint.X-checkpoint.Radius,checkpoint.Y-checkpoint.Radius),new WorldPos(checkpoint.X+checkpoint.Radius,checkpoint.Y+checkpoint.Radius)));
         long pus = 0, unsupported = 0,lookaheadFrames=0;
+        long boxFrames = 0;
+        int boxSeedsClaimed = 0;
         bool Stop() => cancel() || (job.WallclipTime?.Expired() ?? watch.Elapsed.TotalSeconds >= options.Seconds);
         bool Allowed(InputTick i) => float.IsFinite(i.x) && float.IsFinite(i.y) && Math.Abs(i.x) <= 1 && Math.Abs(i.y) <= 1 &&
             (!i.held || (options.Abilities & SearchAbilities.Jump) != 0) && (!i.dash || (options.Abilities & SearchAbilities.Dash) != 0) &&
@@ -44,6 +46,36 @@ internal static class WaveSearch
         solver = new OfflineSolver(() =>
         {
             var adapter = (EngineSearchSimulation)factory(job); var sim = adapter.Native;
+            // Generate once, using this worker's own start snapshot. Wave
+            // evaluates the resulting ordinary inputs and can mutate them.
+            if (sim.Physics.StudioBoxBodies.Length != 0 && adapter.State.Player.Grounded &&
+                (options.Abilities & SearchAbilities.Jump) != 0 &&
+                Interlocked.CompareExchange(ref boxSeedsClaimed, 1, 0) == 0)
+            {
+                var target = route.Next(route.Advance(0, adapter.State.Player.Position));
+                if (adapter.TryBox(target.X, out var box))
+                {
+                    var root = adapter.CaptureBranch();
+                    sim.StudioBoxSeeds = new List<List<InputTick>>();
+                    int patterns = box.Patterns(adapter.State, options.Abilities);
+                    for (int i = 0; i < patterns && !Stop(); i++)
+                    {
+                        var plan = new BoxApproach(adapter, box, adapter.State.Pus, i);
+                        var rows = new List<InputTick>();
+                        int before = sim.StudioPus;
+                        for (int frame = 0; frame < Math.Min(options.FrameLimit, job.Fps * 2) && !Stop(); frame++)
+                        {
+                            var input = plan.Input(adapter.State, target.X);
+                            if (!adapter.Step(input, options.Abilities, out _)) break;
+                            rows.Add(new InputTick { x = input.X, held = input.Down(Buttons.Jump), dash = input.Down(Buttons.Dash) });
+                        }
+                        Interlocked.Add(ref boxFrames, rows.Count);
+                        Interlocked.Add(ref pus, sim.StudioPus - before);
+                        if (rows.Count > 0) sim.StudioBoxSeeds.Add(rows);
+                        adapter.RestoreBranch(root);
+                    }
+                }
+            }
             FrameInput lastFrame=job.Start.Previous;
             string blockedBy = null;
             if(forced!=null)sim.ConfigureStudioCheckpoints(Array.ConvertAll(options.Checkpoints,p=>new[]{p.X,p.Y,p.Radius}));
@@ -79,7 +111,7 @@ internal static class WaveSearch
                     var p = sim.Player;
                     int motion = (p.facingRight ? 1 : 0) | (p.onGround ? 2 : 0) | (p.OnWall ? 4 : 0) | (p.dashActive ? 8 : 0)
                         | (p.airDashesLeft << 4) | (p.airJumpsLeft << 8) | ((p.wallJumpsLeft + 1) << 12);
-                    var key = new SearchRoutes.ArrivalKey(point, new MotionVector(p.Velocity.x, p.Velocity.y), motion, sim.StudioPhase);
+                    var key = new SearchRoutes.ArrivalKey(point, new MotionVector(p.Velocity.x, p.Velocity.y), motion, sim.StudioPhase, sim.Physics.StudioBoxKey());
                     job.Routes.Offer(progress, distance, length, rank, key,
                         () => Frames(inputs, job.Start.Previous, length), blockedBy: finished ? null : blockedBy);
                 };
@@ -105,7 +137,7 @@ internal static class WaveSearch
             lock (solver.Shared){best = solver.Shared.Inputs?.ToList();result.BestScore=best==null?double.MaxValue:job.Objective?.HasLookahead==true?solver.Shared.Time*job.Fps:best.Count;}
             result.Inputs = best == null ? Array.Empty<FrameInput>() : Frames(best, job.Start.Previous);
             result.BestFrames = best?.Count ?? -1; result.Depth = result.BestFrames < 0 ? 0 : result.BestFrames;
-            result.Evaluated = Interlocked.Read(ref solver.Runs); result.SimulatedFrames = Interlocked.Read(ref solver.Ticks)+Interlocked.Read(ref lookaheadFrames);
+            result.Evaluated = Interlocked.Read(ref solver.Runs); result.SimulatedFrames = Interlocked.Read(ref solver.Ticks)+Interlocked.Read(ref lookaheadFrames)+Interlocked.Read(ref boxFrames);
             result.LookaheadSimulatedFrames=Interlocked.Read(ref lookaheadFrames);
             result.Pus = Interlocked.Read(ref pus); result.Unsupported = Interlocked.Read(ref unsupported); result.Reached = Interlocked.Read(ref solver.Finishes);
             result.ArchiveCells = solver.StudioArchiveCells; result.Splices = Interlocked.Read(ref solver.Splices);

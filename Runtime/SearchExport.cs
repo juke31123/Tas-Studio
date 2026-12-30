@@ -113,6 +113,8 @@ namespace Igtap.Tas.Runtime
                 // Goal/gate and decorative triggers cannot be treated as proven
                 // inert. Native verification and future providers decide effects.
                 shapes.Add(new SearchBody { Id = collider.name + "#" + collider.GetInstanceID(), Kind = kind,
+                    PhysicsBox = box != null && !staticShape && collider.attachedRigidbody != null &&
+                        collider.attachedRigidbody.GetComponents<MonoBehaviour>().Any(s => s != null && s.isActiveAndEnabled && RechargeContactCapture.IsPhysicsBox(s)),
                     MinX = b.min.x - shift.x, MinY = b.min.y - shift.y, MaxX = b.max.x - shift.x, MaxY = b.max.y - shift.y });
             }
             job.Geometry = shapes.ToArray();

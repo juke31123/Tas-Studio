@@ -29,7 +29,7 @@ internal static class Program
             SearchResult Algorithm(SearchJob j,Func<bool> stop,Action<SearchResult> report,Func<SearchJob,ISearchSimulation> create)=>
                 j.Options.Mode=="chain"?new ChainSearch().Run(j,stop,report,create):new SectionSearch().Run(j,stop,report,create,gpu);
             var result=CheckpointSearch.Run(job,Cancel,Progress,j=>new StaticPlatformSimulation(j),Algorithm);
-            SearchFiles.Write(Path.Combine(directory, "result.json"), result);
+            SearchFiles.WriteResult(Path.Combine(directory, "result.json"), result);
             return 0;
         }
         catch (Exception e)

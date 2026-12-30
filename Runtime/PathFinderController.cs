@@ -71,7 +71,7 @@ namespace Igtap.Tas.Runtime
         }
         private Movie _source, _previewMovie;
         private bool _preparing, _verifying, _verified, _replayingRoute;
-        private double _nextPoll;
+        private double _nextPoll, _resultReadDeadline;
         private bool _trackingResources;
         private AbilityResources _resources;
         private string _policyFailure;
@@ -241,7 +241,7 @@ namespace Igtap.Tas.Runtime
             var worker = StartWorker(pass, directory);
             ImprovementSeconds = budget;
             AvoidCrossings = avoidCrossings;
-            Job = job; Options = options; _directory = directory; _worker = worker; _nextPoll = 0;
+            Job = job; Options = options; _directory = directory; _worker = worker; _nextPoll = _resultReadDeadline = 0;
             _workerError = ""; _verified = false;
             Result = new SearchResult { JobId = job.Id, MovieHash = _sourceHash, Simulator = job.Simulator,
                 Status = "Improving selected route", Message = "Searching from the selected inputs across the same checkpoints. The original TAS remains paused." };
@@ -296,7 +296,7 @@ namespace Igtap.Tas.Runtime
             else _session.Adapter.CaptureSearch(_session, Job);
             PublishMap(Job.Geometry);
             _worker = StartWorker(Job, _directory);
-            Result.Simulator=Job.Simulator; Result.Status = "Searching"; Result.Message = "External exploratory simulation running. The game remains paused."; _nextPoll = 0;
+            Result.Simulator=Job.Simulator; Result.Status = "Searching"; Result.Message = "External exploratory simulation running. The game remains paused."; _nextPoll = _resultReadDeadline = 0;
         }
         private Process StartWorker(SearchJob job, string directory)
         {
@@ -333,6 +333,41 @@ namespace Igtap.Tas.Runtime
                 (_diagnostics.DeathFrame is int death ? " | Died on frame " + death : "") +
                 (_diagnostics.FirstDifferenceFrame is int drift ? " | Position differed on frame " + drift : "");
         }
+        private void PollWorker(double now)
+        {
+            _nextPoll = now + .15;
+            bool exited = _worker.HasExited;
+            if (_workerError.Length == 0)
+            {
+                string path = Path.Combine(_directory, "result.json");
+                SearchResult incoming;
+                if (File.Exists(path))
+                {
+                    try { incoming = SearchFiles.Read<SearchResult>(path); }
+                    catch (Exception error) when (SearchFiles.IsFileBusy(error))
+                    {
+                        // Keep the last snapshot on screen. Never sleep on Unity's main thread.
+                        if (_resultReadDeadline == 0) _resultReadDeadline = now + 2;
+                        if (now < _resultReadDeadline) return;
+                        throw new IOException("Path finder could not read the locked result file. Close other readers of " + path, error);
+                    }
+                    _resultReadDeadline = 0;
+                }
+                else SearchFiles.TryReadProgress(Path.Combine(_directory, "progress.json"), out incoming);
+                if (incoming != null && incoming.Version == 1 && incoming.JobId == Job.Id &&
+                    incoming.MovieHash == _sourceHash && incoming.Simulator == Job.Simulator) Result = incoming;
+            }
+            if (!exited) return;
+            if (_workerError.Length > 0) Result.Finished = true;
+            else if (!Result.Finished)
+            {
+                Result.Finished = true;
+                Result.Status = "Worker failed";
+                Result.Message = "The external worker exited without a valid final result. See search/" + Job.Id + ".";
+            }
+            _worker.Dispose(); _worker = null;
+        }
+
         public void Tick(double now)
         {
             try
@@ -355,26 +390,7 @@ namespace Igtap.Tas.Runtime
                     if (!_session.Active || _session.Mode == SessionMode.Desync) { Cancel(); Result.Message = "Could not reconstruct start: " + _session.Status; return; }
                     if (_session.Frozen && _session.Cursor == Options.StartFrame && !_session.WaitingForLoad && _session.Mode != SessionMode.Warmup) Launch();
                 }
-                if (_worker != null && now >= _nextPoll)
-                {
-                    _nextPoll = now + .15;
-                    string path = Path.Combine(_directory, "result.json"); bool exited = _worker.HasExited;
-                    bool final=File.Exists(path);
-                    if (!final) path = Path.Combine(_directory, "progress.json");
-                    if (File.Exists(path))
-                    {
-                        SearchResult incoming;
-                        if(!final && !exited)SearchFiles.TryReadProgress(path,out incoming);
-                        else incoming=SearchFiles.Read<SearchResult>(path);
-                        if (_workerError.Length==0 && incoming != null && incoming.Version == 1 && incoming.JobId == Job.Id && incoming.MovieHash == _sourceHash && incoming.Simulator==Job.Simulator) Result = incoming;
-                    }
-                    if (exited)
-                    {
-                        if (_workerError.Length>0)Result.Finished=true;
-                        else if (!Result.Finished) { Result.Finished = true; Result.Status = "Worker failed"; Result.Message = "The external worker exited without a valid final result. See search/" + Job.Id + "."; }
-                        _worker.Dispose(); _worker = null;
-                    }
-                }
+                if (_worker != null && now >= _nextPoll) PollWorker(now);
                 if (_replayingRoute)
                 {
                     if (_session.Mode == SessionMode.Desync || !_session.Active || _session.Mode == SessionMode.Stopping)

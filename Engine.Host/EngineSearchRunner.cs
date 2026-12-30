@@ -82,7 +82,7 @@ internal static class EngineSearchRunner
                 RenderRoundingSamplesPerPrefix=rounded,NativePrefixMatchedExactly=!snapshot && workers.Count>0 && rounded==0 && !contact && !residuals.Values.Any(n=>n>0),
                 NativePhysicsResiduals=residuals.Values.Sum(),CustomMapPrefixTolerance=CustomMapPhysics.PrefixTolerance,
                 IntermediateContactVelocityResidual=NativePrefixValidator.ContactVelocityResidual,NativeCandidateVerificationRequired=true});
-            SearchFiles.Write(Path.Combine(directory,"result.json"),result); return 0;
+            SearchFiles.WriteResult(Path.Combine(directory,"result.json"),result); return 0;
         }
         catch(Exception error)
         {
