@@ -44,7 +44,8 @@ namespace Igtap.Tas
             UnityEngine.Object.DontDestroyOnLoad(_ui);
             _window = _ui.AddComponent<TasDesktopHost>();
             _window.Initialize(_session);
-            _launcher = new TasLauncher(_session, () => _enabled && !_disablePending, () => _window.OpenDesktop());
+            _launcher = new TasLauncher(_session, () => _enabled && !_disablePending,
+                () => _window.OpenDesktop(), () => _menuEntry.Open());
             EnableRuntime();
             _menuEntry = new TasMenuEntry(host, panel => panel.AddComponent<TasSettingsPanel>().Build(panel, _session, _launcher,
                 () => _disablePending ? "Cancel disable" : _enabled ? "Disable Tas Studio" : "Enable Tas Studio", ToggleEnabled,

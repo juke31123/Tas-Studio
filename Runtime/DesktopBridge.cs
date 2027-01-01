@@ -231,11 +231,14 @@ namespace Igtap.Tas.Runtime
                         AvoidCrossings = _session.PathFinder.AvoidCrossings,
                         LayoutDirectory = _session.PathFinder.LayoutDirectory, LayoutMap = _session.PathFinder.LayoutMap,
                         Recorded = _session.PathFinder.Recorded,
-                        Geometry=_session.PathFinder.MapGeometry,MapRevision=_session.PathFinder.MapRevision,Player=_session.PathFinder.MapPlayer,
+                        Geometry=_session.PathFinder.MapGeometry,Levels=_session.PathFinder.MapLevels,
+                        MapRevision=_session.PathFinder.MapRevision,Player=_session.PathFinder.MapPlayer,
                         CapturedMapKey=_session.PathFinder.MapKey, ReconstructingMap=_session.PathFinder.ReconstructingMap,
                         ResultMapKey=_session.PathFinder.ResultMapKey, ImprovingRoute=_session.PathFinder.ImprovingRoute,
                         GpuSupported = _session.PathFinder.GpuSupported, GpuCompatibility = _session.PathFinder.GpuCompatibility,
+                        GpuSearchSupported = _session.PathFinder.GpuSearchSupported,
                         GameCodeAvailable = _session.PathFinder.GameCodeAvailable,
+                        Vman = (_session.RunStartSetup?.VmanMode ?? 0) != 0,
                         CurrentUnlocks = _session.Active && _session.Frozen && _session.Adapter.IsAlive &&
                             (_session.Mode == SessionMode.Recording || _session.Mode == SessionMode.Playback || _session.Mode == SessionMode.Complete)
                                 ? _session.Adapter.SearchUnlocks() : (SearchUnlocks?)null,

@@ -11,7 +11,7 @@ using UnityEngine.InputSystem;
 
 namespace Igtap.Tas.Runtime
 {
-    internal sealed class IgtapAdapter : IGameAdapter, IEngineSearchCapture, ISearchMapCapture
+    internal sealed class IgtapAdapter : IGameAdapter, IEngineSearchCapture, ISearchMapCapture, ILevelCapture
     {
         private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         private static readonly string[] ActionFields = { "moveAction", "jumpAction", "jumpAction2", "dashAction", "dashAction2", "resetAction" };
@@ -187,6 +187,11 @@ namespace Igtap.Tas.Runtime
         public Core.Search.SearchUnlocks SearchUnlocks() => SearchAbilityState.Unlocks(Player);
         public void CaptureSearch(TasSession session, Core.Search.SearchJob job) => SearchExport.Capture(session, job);
         public Core.Search.SearchBody[] CaptureSearchMap(TasSession session){var job=new Core.Search.SearchJob{Fps=session.Movie.FrameRate,Options=session.PathFinder.Options.Copy()};SearchExport.Capture(session,job,true);return job.Geometry;}
+        private readonly Dictionary<int, courseScript> _courses = new Dictionary<int, courseScript>();
+        private static readonly FieldInfo Tracking = typeof(courseScript).GetField("tracking", Fields);
+        public bool IsTrackingLevel(int componentId) =>
+            _courses.TryGetValue(componentId, out var course) && course != null && Tracking?.GetValue(course) is true;
+        public Core.Search.LevelPair[] CaptureLevels() => LevelCapture.Read(_courses);
         public void CaptureEngineStart(TasSession session, Core.Search.SearchJob job, string directory)
         {
             SearchExport.CaptureEngineSummary(session, job);

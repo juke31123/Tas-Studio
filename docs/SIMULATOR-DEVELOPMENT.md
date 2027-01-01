@@ -123,12 +123,21 @@ calculation uses the same expression or rounding.
 ## Preparing a local host
 
 The reference engine is an external source dependency pinned to
-`134d96c6011dd729e75f86f95d6fc16382538aff` of
-[ChandlerFerry/IGTAPTasMod](https://github.com/ChandlerFerry/IGTAPTasMod/tree/134d96c6011dd729e75f86f95d6fc16382538aff).
+`72dad2dc1a42f1c55340e03164c532f327aaa09e` of
+[ChandlerFerry/IGTAPTasMod](https://github.com/ChandlerFerry/IGTAPTasMod/tree/72dad2dc1a42f1c55340e03164c532f327aaa09e).
+Check out this revision before preparing the frame host. The scripts read
+`EngineHostPackage.ReferenceRevision` to validate the checkout and publish
+the same revision in the package manifest and source notice.
 Its source is an external build dependency rather than vendored into this
 repository. Portable releases compile its preparation/runtime components and
 retain attribution and dependency notices. The generated game assembly is a
 local build input and must never be shipped with the mod.
+
+Wave treats one input tick as one TAS frame. Its tie comparison uses
+the worker's simulated PU count relative to the section start. Restoring a
+branch restores that count too. `TasStudio.EngineHost.exe self-check`
+tests fractional leads, shared PUs, multiple PUs per frame and protected
+Jump and Menu inputs during block shifts.
 
 ## Building the portable player package
 

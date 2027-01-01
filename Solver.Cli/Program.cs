@@ -8,7 +8,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "gpu-check") return GpuCheckCommand.Run();
+        if (args.Length is 1 or 2 && args[0] == "gpu-check") return GpuCheckCommand.Run(args.Length == 2 ? args[1] : null);
         if (args.Length != 1) { Console.Error.WriteLine("Usage: TasStudio.Solver <job.json>"); return 2; }
         string path = Path.GetFullPath(args[0]), directory = Path.GetDirectoryName(path);
         SearchJob job = null;
@@ -25,7 +25,7 @@ internal static class Program
                 return Volatile.Read(ref cancelled) != 0;
             }
             void Progress(SearchResult report) => SearchFiles.WriteProgress(Path.Combine(directory, "progress.json"), report);
-            using var gpu = job.Options.GpuAssist ? new BeamGpuAssist() : null;
+            using var gpu = job.Options.GpuAssist ? new BeamGpuAssist(job) : null;
             SearchResult Algorithm(SearchJob j,Func<bool> stop,Action<SearchResult> report,Func<SearchJob,ISearchSimulation> create)=>
                 j.Options.Mode=="chain"?new ChainSearch().Run(j,stop,report,create):new SectionSearch().Run(j,stop,report,create,gpu);
             var result=CheckpointSearch.Run(job,Cancel,Progress,j=>new StaticPlatformSimulation(j),Algorithm);

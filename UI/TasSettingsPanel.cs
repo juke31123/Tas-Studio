@@ -75,7 +75,7 @@ namespace Igtap.Tas.UI
             _load = Button(home, -195, 101, 370, "Load TAS", () => { RefreshFiles(); ShowPage(2); },
                 "Browse the saved TAS files in your Movies folder and select a run.");
             _replay = Button(home, 195, 158, 370, "Start Replay", _launcher.Replay,
-                "Load the selected TAS's start and replay its inputs at the recorded frame rate.");
+                "Play the selected TAS at its recorded frame rate, then return here. Desktop editors stay closed.");
             _continueEditing = Button(home, 195, 101, 370, "Continue editing", _launcher.ContinueEditing,
                 "Verify the selected TAS through its last frame, then open a paused recording you can extend.");
             Label(home, 0, 14, 750, 35, "Studio tools");

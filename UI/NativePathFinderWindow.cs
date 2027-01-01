@@ -26,14 +26,15 @@ namespace Igtap.Tas.UI
         private string _className, _localError = "",_windowTitle="";
         private float _scale = 1;
         private bool _initialised, _followCursor;
+        private bool? _manualFrameFields;
         private int _followedFrame;
         private int _scroll, _page;
         private NativeCheckpointMap _map;
         private NativeTooltips _tooltips;
         private SearchRoutePreview[] _listedRoutes;
         private static readonly int[][] Pages = {
-            new[] { 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 32, 33, 35, 50, 53 },
-            new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73, 77 },
+            new[] { 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 18, 32, 33, 35, 50, 53, 86 },
+            new[] { 9, 10, 13, 14, 20, 21, 22, 23, 24, 25, 34, 40, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 73, 77, 81, 82, 83, 84, 85 },
             new[] { 30, 45, 74, 75, 76, 78, 79, 80 }
         };
         internal const string CrossingHelp = "Improve Run tries to cut loops where the selected path crosses itself. Time comes first. Necessary crossings are allowed. Change this between passes.";
@@ -72,6 +73,7 @@ namespace Igtap.Tas.UI
             Add(73, "STATIC", "Checkpoint scoring"); Add(40, "STATIC", "Solver resources");
             Add(2, "STATIC", "Start frame"); Add(3, "EDIT", "0"); Add(4, "BUTTON", "Use current TAS frame");
             Add(5, "STATIC", "Maximum frames"); Add(6, "EDIT", "180");
+            Add(86, "BUTTON", "Automatic frame target", true);
             Add(7, "STATIC", "Search time (seconds)"); Add(8, "EDIT", "30");
             Add(9, "STATIC", "CPU workers"); Add(10, "EDIT", "2");
             Add(13, "STATIC", "Input hold hint"); Add(14, "EDIT", "1");
@@ -82,6 +84,10 @@ namespace Igtap.Tas.UI
             foreach (var control in UpgradeControls) Add(control.Id, "BUTTON", control.Label, true);
             Add(62, "STATIC", "");
             Add(63, "BUTTON", "Try wallclips", true);
+            Add(84, "BUTTON", "Try Pauslifts", true);
+            N.SendMessage(_controls[84], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[84], false);
+            Add(85, "BUTTON", "Maintain momentum", true);
             Add(77, "BUTTON", "Extra time for wallclips", true);
             N.EnableWindow(_controls[77], false);
             Add(64, "STATIC", "Routes kept per point");
@@ -107,6 +113,11 @@ namespace Igtap.Tas.UI
             Add(50,"BUTTON","Allow extra frames",true);Add(51,"STATIC","Extra frames allowed");Add(52,"EDIT","1000");
             Add(53,"BUTTON","Time per checkpoint",true);Add(54,"BUTTON","Score with lookahead",true);Add(55,"EDIT","60");
             Add(57, "BUTTON", "GPU Assist (Beam)", true);
+            Add(81, "BUTTON", "GPU Search (experimental)", true);
+            Add(82, "BUTTON", "Batch: 16,384");
+            Add(83, "STATIC", "");
+            N.EnableWindow(_controls[81], false);
+            N.EnableWindow(_controls[82], false);
             N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
             N.EnableWindow(_controls[57], false);
             N.SendMessage(_controls[33], 0xC5, new IntPtr(4000), IntPtr.Zero);
@@ -123,30 +134,35 @@ namespace Igtap.Tas.UI
                 (3, "Defaults to the paused TAS frame. Type an earlier frame to seek there in game before searching. All earlier inputs are kept."),
                 (4, "Follow the TAS cursor again. Search starts from the paused game state without simulating earlier inputs."),
                 (35, "Place the finish and any ordered checkpoints on the map. The last point is the finish."),
-                (32, "Beam balances exploration with route refinement. Wave explores and mutates promising routes. Exhaustive input chain tests the hold lengths you supply."),
+                (32, "Beam balances exploration with route refinement. Wave shifts input blocks and compares tied routes with two or more workers. Exhaustive input chain tests the hold lengths you supply."),
                 (33, "For Exhaustive input chain. Separate segments with semicolons. R+J:1-6 tests right plus jump held for 1 to 6 frames."),
                 (6, "Maximum length of the replacement section, in recorded TAS frames. With Allow extra frames on, this becomes the target plus the allowance in Advanced options."),
+                (86, "Beam and Wave estimate frames from the map, speed and TAS FPS. The limit grows as needed, up to 20,000 frames for the section. Turn off to set a manual limit."),
                 (8, "Time the search may spend in seconds. With Time per checkpoint checked, this budget applies to each leg."),
                 (50, "Allow routes beyond the frame target. Change the extra-frame allowance in Advanced options."),
                 (53, "Give each checkpoint its own time budget. Enable this to keep alternate arrivals or score by looking ahead."),
                 (21, "Allow a jump input. This also supplies the jump input for wallclips."),
                 (22, "Allow the solver to spend an extra air jump when the player has one."),
-                (23, "Allow dash inputs when the player has a dash available."),
+                (23, "Allow dash inputs when the player has a dash available. Turning Dash off also unchecks Try Pauslifts."),
                 (24, "Allow the unlocked wall-jump ability."),
                 (58, "Allow vertical and diagonal dashes when Omni dash is unlocked."),
                 (59, "Allow a dash to swap the active block set when Block swap is unlocked."),
                 (60, "Allow routes that touch unlocked dash or air-jump refill orbs."),
                 (61, "Allow interaction with unlocked zipper platforms, which move when touched."),
                 (63, "Beam and Wave try wallclips and quick turn-out-and-back sequences for a repeat clip. Requires Jump and the game-code simulator."),
+                (85, "Favor horizontal speed toward the next checkpoint based on current upgrades. Try supers, chained Omni Dash bounces and fast landings. The fastest valid finish still wins."),
+                (84, "Enable Dash in Beam or Wave. Once the player has a dash available, try turning during the dash freeze and pausing to climb. Unavailable in VMAN because Pause exits the run."),
                 (77, "Add up to five seconds when a wallclip or repeat clip could help reach an unmet checkpoint. With Time per checkpoint, each checkpoint can get one extension."),
                 (52, "Extra recorded frames the entire route may use above the target. Requires Allow extra frames."),
                 (54, "Evaluate a short continuation toward the next point to score arrivals. Those preview inputs stay out of the route."),
                 (55, "Maximum number of frames to preview after each checkpoint for lookahead scoring."),
                 (65, "Number of different arrivals to consider for the next checkpoint. More arrivals share the same per-checkpoint time budget."),
-                (10, "Number of CPU workers, from 1 to 32. More workers can increase CPU and memory use."),
+                (10, "Number of CPU workers, from 1 to 32. In Wave, every second worker skips tied routes that fall behind. More workers can increase CPU and memory use."),
                 (14, "Preferred action length for Beam. It also explores other input timings."),
                 (34, "Let idle Beam workers take queued work from other workers. This can change how efficiently a search uses the CPU."),
-                (57, "Use a compatible OpenCL GPU to screen Beam candidates. The game-code simulator still checks the proposed inputs on the CPU."),
+                (57, "Screen Beam candidates with Vulkan, falling back to OpenCL if needed. The CPU simulates shortlisted inputs with game physics."),
+                (81, "Use Vulkan for static collisions, checkpoint scoring and three generations of input search. The CPU replays finalists. Choose either this mode or GPU Assist."),
+                (82, "Click to cycle between 16,384, 32,768 and 65,536 trials per generation. Smaller batches return candidates sooner and use less GPU time."),
                 (26, "Search the selected section outside the game. Your TAS changes only when you apply a verified route with Save edits."),
                 (27, "Stop the active search or dismiss the current candidate preview."),
                 (28, "Replay the candidate in IGTAP and check that it reaches the required points in order."),
@@ -176,9 +192,11 @@ namespace Igtap.Tas.UI
         {
             _tooltips?.Hide();
             _page = page; _scroll = 0;
+            _manualFrameFields = null;
             for (int i = 0; i < Pages.Length; i++)
                 foreach (int id in Pages[i]) N.ShowWindow(_controls[id], i == page && id != 33 ? 8 : 0);
             ShowInputChain();
+            RefreshFrameControls();
             Layout();
         }
 
@@ -213,19 +231,21 @@ namespace Igtap.Tas.UI
             Move(15, 20, 148, w - 40, 42);
             Move(16, 20, 202, w - 40, 30);
             Move(17, 20, 246, 108, 26); Move(32, 132, 242, half - 112, 145); Move(33, right, 242, half, 29);
-            Move(5, 20, 290, 155, 28); Move(6, half - 65, 286, 85, 30);
             Move(7, right, 290, 200, 28); Move(8, w - 105, 286, 85, 30);
-            Move(50, 20, 328, half, 28); Move(53, right, 328, half, 28);
-            Move(18, 20, 373, w - 40, 52);
+            Move(86, 20, 286, half, 28); Move(53, right, 328, half, 28);
+            Move(5, 20, 328, 155, 28); Move(6, half - 65, 324, 85, 30);
+            Move(50, 20, 366, half, 28);
+            Move(18, 20, 411, w - 40, 52);
 
-            Move(20, 20, 69, half, 30); Move(25, 20, 104, w - 40, 28);
+            Move(20, 20, 69, half, 30); Move(85, right, 69, half, 28); Move(25, 20, 104, w - 40, 28);
             for (int i = 0; i < UpgradeControls.Length; i++)
             {
                 int x = 20 + i * (w - 40) / 4;
                 Move(21 + i, x, 138, (w - 40) / 4, 26);
                 Move(UpgradeControls[i].Id, x, 167, (w - 40) / 4, 26);
             }
-            Move(63, 20, 198, half, 28); Move(77, 20, 228, half, 28);
+            Move(63, 20, 198, half / 2, 28); Move(84, 20 + half / 2, 198, half / 2, 28);
+            Move(77, 20, 228, half, 28);
             Move(62, right, 201, half, 56);
             Move(73, 20, 266, half, 30); Move(40, right, 266, half, 30);
             Move(51, 20, 309, 188, 28); Move(52, half - 65, 306, 85, 30);
@@ -233,7 +253,9 @@ namespace Igtap.Tas.UI
             Move(54, 20, 387, half - 98, 28); Move(55, half - 65, 386, 85, 30);
             Move(9, right, 309, 180, 28); Move(10, w - 105, 306, 85, 30);
             Move(13, right, 349, 180, 28); Move(14, w - 105, 346, 85, 30);
-            Move(57, right, 386, half, 28); Move(34, right, 423, half, 28);
+            Move(57, right, 386, half, 28); Move(34, 20, 426, half, 28);
+            Move(81, right, 426, half - 145, 28); Move(82, w - 158, 423, 138, 30);
+            Move(83, 20, 468, w - 40, 68);
 
             Move(74, 20, 71, w - 544, 200);
             Move(76, w - 512, 71, 156, 31);
@@ -292,7 +314,7 @@ namespace Igtap.Tas.UI
                         if (id == 3 && notification == 0x300) _followCursor = false; // EN_CHANGE
                         if (id == 79 && notification == 0x300) _map?.SetTimer(Text(79));
                         if (notification == 0) Click(id);
-                        if (id == 32 && notification == 1) ShowInputChain();
+                        if (id == 32 && notification == 1) { ShowInputChain(); RefreshPauslifts(); RefreshFrameControls(); }
                         if (id == 74 && notification == 1 && _channel.Latest is Snapshot snapshot)
                         {
                             _map?.SelectRoute(_listedRoutes, SelectedRouteIndex);
@@ -326,24 +348,36 @@ namespace Igtap.Tas.UI
         }
         private int Number(int id, int minimum, int maximum)
         { if (!SearchFiles.TryInt(Text(id), minimum, maximum, out int value)) throw new ArgumentException("Enter a whole number between " + minimum + " and " + maximum + "."); return value; }
+        private int _gpuBatchSize = 16384;
+        private void SetGpuBatch(int value)
+        {
+            _gpuBatchSize = value;
+            Text(82, "Batch: " + value.ToString("N0", CultureInfo.InvariantCulture));
+        }
         private SearchOptions Options(bool improvement = false)
         {
             var current = _channel.Latest.Search.Options.Copy();
-            current.StartFrame = Number(3, 0, _channel.Latest.Frames); current.Horizon = Number(6, 1, 20000);
+            current.StartFrame = Number(3, 0, _channel.Latest.Frames);
+            int mode=N.SendMessage(_controls[32],0x147,IntPtr.Zero,IntPtr.Zero).ToInt32();
+            current.Mode = mode==2 ? "wave" : mode==1 ? "chain" : "beam"; current.Chain = Text(33);
+            current.AutomaticFrames = mode != 1 && Checked(86);
+            if (!current.UseAutomaticFrames) current.Horizon = Number(6, 1, 20000);
             if (!improvement) current.Seconds = Number(8, 1, 86400);
             current.Workers = Number(10, 1, 32); current.ChunkFrames = Number(14, 1, 30);
-            current.UseFrameTarget=Checked(50);current.SecondsPerCheckpoint=Checked(53);current.UseCheckpointLookahead=current.SecondsPerCheckpoint&&Checked(54);
+            current.UseFrameTarget=!current.UseAutomaticFrames && Checked(50);current.SecondsPerCheckpoint=Checked(53);current.UseCheckpointLookahead=current.SecondsPerCheckpoint&&Checked(54);
             if(current.UseFrameTarget)current.FrameAllowance=Number(52,0,20000);
             if(current.UseCheckpointLookahead)current.CheckpointLookaheadFrames=Number(55,1,20000);
             if(current.SecondsPerCheckpoint)current.CheckpointArrivals=Number(65,1,8);
-            int mode=N.SendMessage(_controls[32],0x147,IntPtr.Zero,IntPtr.Zero).ToInt32();
-            current.Mode = mode==2 ? "wave" : mode==1 ? "chain" : "beam"; current.Chain = Text(33);
             current.ExperimentalWorkStealing=Checked(34);
-            current.GpuAssist = current.Mode == "beam" && _channel.Latest.Search.GpuSupported && Checked(57);
+            current.GpuSearch = current.Mode == "beam" && _channel.Latest.Search.GpuSearchSupported && Checked(81);
+            current.GpuAssist = current.GpuSearch || current.Mode == "beam" && _channel.Latest.Search.GpuSupported && Checked(57);
+            current.GpuBatchSize = _gpuBatchSize;
             current.Abilities = (Checked(21) ? SearchAbilities.Jump : 0) | (Checked(22) ? SearchAbilities.AirJump : 0) |
                 (Checked(23) ? SearchAbilities.Dash : 0) | (Checked(24) ? SearchAbilities.WallJump : 0);
             current.GlitchPolicy = WallclipAvailable(mode) && Checked(63) ? SearchOptions.WallclipPolicy : "none";
             current.ExtraWallclipTime = current.TryWallclips && Checked(77);
+            current.TryPauslifts = PausliftAvailable(mode) && Checked(84);
+            current.MaintainMomentum = Checked(85);
             current.DisabledUpgrades = SearchUpgrades.None;
             foreach (var control in UpgradeControls)
                 if (!Checked(control.Id)) current.DisabledUpgrades |= control.Upgrade;
@@ -353,7 +387,13 @@ namespace Igtap.Tas.UI
         {
             switch (id)
             {
+                case 23: RefreshPauslifts(); break;
+                case 50: case 86: RefreshFrameControls(); break;
                 case 70: case 71: case 72: SelectPage(id - 70); break;
+                case 57: case 81:
+                    if (Checked(id)) N.SendMessage(_controls[id == 57 ? 81 : 57], 0xF1, IntPtr.Zero, IntPtr.Zero);
+                    break;
+                case 82: SetGpuBatch(_gpuBatchSize == 65536 ? 16384 : _gpuBatchSize * 2); break;
                 case 75: case 76:
                     int selected = SelectedRouteIndex;
                     var result = _channel.Latest?.Search.Result;
@@ -432,8 +472,13 @@ namespace Igtap.Tas.UI
                 N.SendMessage(_controls[32], 0x14E, new IntPtr(options.Mode == "wave" ? 2 : options.Mode == "chain" ? 1 : 0), IntPtr.Zero);
                 N.SetWindowText(_controls[33], options.Chain);
                 N.SendMessage(_controls[34],0xF1,new IntPtr(options.ExperimentalWorkStealing?1:0),IntPtr.Zero);
-                N.SendMessage(_controls[57],0xF1,new IntPtr(options.GpuAssist && search.GpuSupported ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[57],0xF1,new IntPtr(options.GpuAssist && !options.GpuSearch && search.GpuSupported ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[81],0xF1,new IntPtr(options.GpuSearch && search.GpuSearchSupported ? 1 : 0),IntPtr.Zero);
+                SetGpuBatch(options.GpuBatchSize);
                 N.SendMessage(_controls[63],0xF1,new IntPtr(options.TryWallclips ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[84],0xF1,new IntPtr(options.TryPauslifts ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[85],0xF1,new IntPtr(options.MaintainMomentum ? 1 : 0),IntPtr.Zero);
+                N.SendMessage(_controls[86],0xF1,new IntPtr(options.AutomaticFrames ? 1 : 0),IntPtr.Zero);
                 N.SendMessage(_controls[77], 0xF1, new IntPtr(options.UseWallclipTime ? 1 : 0), IntPtr.Zero);
                 foreach(var setting in new[]{(50,options.UseFrameTarget),(53,options.SecondsPerCheckpoint),(54,options.UseCheckpointLookahead)})N.SendMessage(_controls[setting.Item1],0xF1,new IntPtr(setting.Item2?1:0),IntPtr.Zero);
                 N.SetWindowText(_controls[52],options.FrameAllowance.ToString(CultureInfo.InvariantCulture));N.SetWindowText(_controls[55],options.CheckpointLookaheadFrames.ToString(CultureInfo.InvariantCulture));
@@ -442,8 +487,9 @@ namespace Igtap.Tas.UI
             }
             if (_followCursor && search.CanStart && !search.Preview) FollowCursor(snapshot.Cursor);
             Text(62, UnlockText(snapshot));
-            Text(15,options.Checkpoints.Length==0?"Place a finish point on the checkpoint map.":options.Checkpoints.Length+" checkpoints. Last point is the finish.");
-            Text(5,Checked(50)?"Target frames":"Maximum frames");Text(7,Checked(53)?"Seconds per checkpoint":"Search time (seconds)");
+            Text(15, LevelPair.Linked(options.Checkpoints) ? $"Level {options.Checkpoints[0].Gate.Course}  /  {options.Checkpoints.Length-2} intermediate checkpoints  /  Finish trigger" :
+                options.Checkpoints.Length==0?"Choose a level start or place a finish on the checkpoint map.":options.Checkpoints.Length+" checkpoints. Last point is the finish.");
+            Text(7,Checked(53)?"Seconds per checkpoint":"Search time (seconds)");
             string progress = search.Busy ? "  |  " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s elapsed" : "";
             Text(66, result.Status + progress);
             bool staged = options.SecondsPerCheckpoint && !search.ImprovingRoute;
@@ -454,6 +500,11 @@ namespace Igtap.Tas.UI
                 ? "\r\nSelected " + result.ImprovementBaselineFrames + " frames | Result " + result.BestFrames + " frames | Saved " +
                     savedFrames + " frames (" + (savedFrames / (double)snapshot.Fps).ToString("0.000", CultureInfo.InvariantCulture) + " s)" : "";
             bool hasReplay = search.RouteReplayStatus.Length > 0;
+            string depth = options.UseAutomaticFrames
+                ? "Deepest attempt " + result.Depth + " frames" + (result.EstimatedFrames > 0
+                    ? "\r\nAuto estimate " + result.EstimatedFrames + " | Current limit " + result.ActiveFrameLimit + " frames | Expansions " + result.FrameExpansions
+                    : " | Automatic frame target")
+                : "Depth " + result.Depth + " / " + options.FrameLimit + " frames" + (options.UseFrameTarget ? " (target " + options.Horizon + ")" : "");
             string stage = result.ActiveCheckpoint == 0 && result.Finished
                 ? (result.Inputs.Length > 0 ? "Route complete" : "Search finished")
                 : "Point " + result.ActiveCheckpoint + " / " + result.CheckpointCount;
@@ -461,7 +512,7 @@ namespace Igtap.Tas.UI
                 (hasReplay ? search.RouteReplayStatus + "\r\n" :
                     (result.NativeProgress ? "In-game" : "Predicted") +
                     " checkpoints " + result.CheckpointsReached+" / "+(result.CheckpointCount > 0 ? result.CheckpointCount : Math.Max(1, options.Checkpoints.Length))+" | ") +
-                "Depth " + result.Depth + " / " + options.FrameLimit + " frames"+(options.UseFrameTarget?" (target "+options.Horizon+")":"")+" | Evaluations " + result.Evaluated + " | Simulated frames " + result.SimulatedFrames +
+                depth + (options.UseAutomaticFrames ? "\r\nEvaluations " : " | Evaluations ") + result.Evaluated + " | Simulated frames " + result.SimulatedFrames +
                 "\r\nElapsed " + result.Seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s | Search budget " + timeBudget + " s | PUs " + result.Pus + " | Unsupported rollouts " + result.Unsupported +
                 (staged?"\r\n"+stage+" | Stage "+result.StageSeconds.ToString("0.0",CultureInfo.InvariantCulture)+" / "+(options.Seconds + result.StageWallclipExtraSeconds)+" s | Committed "+result.CommittedFrames+" frames | Stage best "+(result.StageBestFrames<0?"--":result.StageBestFrames.ToString())+" frames":"")+
                 (staged&&options.UseCheckpointLookahead?"\r\nLookahead work "+result.LookaheadSimulatedFrames+" frames | Score "+(result.BestScore==double.MaxValue?"--":result.BestScore.ToString("0.0",CultureInfo.InvariantCulture))+(result.LookaheadDistance==double.MaxValue?"":" | Next distance "+result.LookaheadDistance.ToString("0.0",CultureInfo.InvariantCulture)):"")+
@@ -476,17 +527,19 @@ namespace Igtap.Tas.UI
                     (result.CrossingScanLimited ? " (partial scan)" : "") : "") +
                 (options.TryWallclips ? "\r\nWallclip trials " + result.WallclipTrials : "") +
                 (result.WallclipExtraSeconds > 0 ? " | Wallclip time added +" + result.WallclipExtraSeconds + " s" : "") +
-                (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Plateau changes " + result.PlateauDrifts + " | Cached states " + result.StateHits + " / replays " + result.StateReplays :
+                (options.TryPauslifts ? "\r\nPauslift trials " + result.PausliftTrials : "") +
+                (result.Algorithm=="wave" ? "\r\nArchive cells " + result.ArchiveCells + " | Splices " + result.Splices + " | Cached states " + result.StateHits + " / replays " + result.StateReplays +
+                    "\r\nBlock shifts " + result.WaveShifts + " | Plateau changes " + result.PlateauDrifts + " | Ties behind " + result.WaveTiesBehind :
                  result.Algorithm=="beam" ? "\r\nArchive cells " + result.ArchiveCells + " | Refinements " + result.Refinements + " | Splices " + result.Splices +
                     "\r\nSnapshot hits " + result.StateHits + " | Restored frames " + result.ReplayFrames + " | Cache " + (result.CacheBytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MiB" +
                     "\r\nScheduling: " + result.Scheduling + " | Tasks " + result.WorkerTasks + " | Stolen " + result.StolenTasks : "") +
-                (string.IsNullOrEmpty(result.GpuStatus) ? "\r\nGPU Assist | " + search.GpuCompatibility :
-                    "\r\nGPU Assist | " + result.GpuStatus + " | Screened " + result.GpuRollouts + " | CPU checks " + result.GpuProposals) +
+                (string.IsNullOrEmpty(result.GpuStatus) ? "\r\nGPU | " + search.GpuCompatibility :
+                    (options.GpuSearch ? "\r\n" : "\r\nGPU Assist | ") + result.GpuStatus + " | Screened " + result.GpuRollouts + " | CPU checks " + result.GpuProposals) +
                 (hasReplay ? "" : "\r\n" + result.Message));
             Text(31, _localError.Length > 0 ? _localError : snapshot.Error);
             N.EnableWindow(_controls[26], search.CanStart&&options.Checkpoints.Length>0); N.EnableWindow(_controls[28], !search.Busy && !search.Preview && result.Inputs.Length > 0);
             N.EnableWindow(_controls[29], search.CanAccept);
-            foreach (int id in new[] { 3, 4, 6, 8, 10, 14, 21, 22, 23, 24, 32, 33, 34,50,53 })
+            foreach (int id in new[] { 3, 4, 8, 10, 14, 21, 22, 23, 24, 32, 33, 34,53 })
                 N.EnableWindow(_controls[id], !search.Busy && !search.Preview);
             bool editable=!search.Busy&&!search.Preview;
             foreach (var control in UpgradeControls) N.EnableWindow(_controls[control.Id], editable);
@@ -494,14 +547,54 @@ namespace Igtap.Tas.UI
             bool beam = mode == 0;
             bool wallclips = editable && WallclipAvailable(mode);
             N.EnableWindow(_controls[63], wallclips);
+            RefreshPauslifts();
+            N.EnableWindow(_controls[85], editable && (mode != 1 || Checked(53)));
             N.EnableWindow(_controls[77], wallclips && Checked(63));
             if (!search.GpuSupported && Checked(57))
                 N.SendMessage(_controls[57], 0xF1, IntPtr.Zero, IntPtr.Zero);
             N.EnableWindow(_controls[57], editable && beam && search.GpuSupported);
-            N.EnableWindow(_controls[52],editable&&Checked(50));N.EnableWindow(_controls[54],editable&&Checked(53));N.EnableWindow(_controls[55],editable&&Checked(53)&&Checked(54));
+            if (!search.GpuSearchSupported && Checked(81))
+                N.SendMessage(_controls[81], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            N.EnableWindow(_controls[81], editable && beam && search.GpuSearchSupported);
+            N.EnableWindow(_controls[82], editable && beam && search.GpuSearchSupported && Checked(81));
+            Text(83, !beam ? "GPU modes are available for Beam search." : search.GpuCompatibility +
+                (Checked(81) ? "\r\nStatic terrain on GPU. Game physics and route checks on CPU. Enable Try wallclips for climbing." : ""));
+            RefreshFrameControls();
+            N.EnableWindow(_controls[54],editable&&Checked(53));N.EnableWindow(_controls[55],editable&&Checked(53)&&Checked(54));
             N.EnableWindow(_controls[65],editable&&Checked(53));
         }
+        private void RefreshFrameControls()
+        {
+            var search = _channel.Latest?.Search;
+            bool editable = search != null && !search.Busy && !search.Preview;
+            bool chain = N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1;
+            bool auto = !chain && Checked(86);
+            if (_page == 0 && _manualFrameFields != !auto)
+            {
+                _manualFrameFields = !auto;
+                foreach (int id in new[] { 5, 6, 50 }) N.ShowWindow(_controls[id], auto ? 0 : 8);
+            }
+            N.EnableWindow(_controls[86], editable && !chain);
+            N.EnableWindow(_controls[6], editable && !auto);
+            N.EnableWindow(_controls[50], editable && !auto);
+            N.EnableWindow(_controls[52], editable && !auto && Checked(50));
+            Text(5, Checked(50) ? "Target frames" : "Maximum frames");
+            Text(18, auto ? "Path finder estimates the route length and expands it as needed. Set the search time above."
+                : chain ? "Exhaustive search uses the input chain and manual frame limit."
+                : "Use Advanced options for movement, checkpoint scoring, and worker settings.");
+        }
         private bool WallclipAvailable(int mode) => mode != 1 && Checked(21) && _channel.Latest.Search.GameCodeAvailable;
+        private bool PausliftAvailable(int mode) => mode != 1 && Checked(23) && _channel.Latest.Search.GameCodeAvailable && !_channel.Latest.Search.Vman;
+
+        private void RefreshPauslifts()
+        {
+            // Removing permission to dash clears the opt-in. A busy search only locks the controls.
+            if (!Checked(23) && Checked(84))
+                N.SendMessage(_controls[84], 0xF1, IntPtr.Zero, IntPtr.Zero);
+            var search = _channel.Latest?.Search;
+            int mode = N.SendMessage(_controls[32], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            N.EnableWindow(_controls[84], search != null && !search.Busy && !search.Preview && PausliftAvailable(mode));
+        }
 
         private int SelectedRouteIndex => N.SendMessage(_controls[74], 0x147, IntPtr.Zero, IntPtr.Zero).ToInt32();
 

@@ -22,6 +22,9 @@ namespace Igtap.Tas.Runtime
         private int NativeCheckpoints => _diagnostics.CheckpointsReached;
         private MotionVector? _verificationPosition;
         public SearchBody[] MapGeometry {get;private set;}=Array.Empty<SearchBody>();
+        public LevelPair[] MapLevels {get; private set;} = Array.Empty<LevelPair>();
+        private ILevelCapture Levels => (_session.Adapter as object) as ILevelCapture;
+        private int _replayCourse, _finishCursor = -1;
         public int MapRevision {get;private set;}
         public MotionVector MapPlayer {get;private set;}
         public RouteTimeline Recorded { get; private set; } = RouteTimeline.Empty;
@@ -43,6 +46,7 @@ namespace Igtap.Tas.Runtime
         private void PublishMap(SearchBody[] geometry)
         {
             MapGeometry = geometry;
+            MapLevels = Levels?.CaptureLevels() ?? Array.Empty<LevelPair>();
             MapPlayer = _session.Adapter.SearchWorldPosition();
             Recorded = RouteTimeline.Recorded(_session.Movie, _session.Cursor);
             MapKey = _session.Adapter.LoadedMapKey;
@@ -53,11 +57,17 @@ namespace Igtap.Tas.Runtime
             if(Busy || _session.SearchPreview)throw new InvalidOperationException("Finish the active search/preview before changing checkpoints.");
             var next=Options.Copy();next.Checkpoints=points==null?throw new ArgumentNullException(nameof(points)):Array.ConvertAll(points,p=>p?.Copy());
             if(points.Length>0){var last=points[points.Length-1]??throw new ArgumentException("Missing checkpoint.");next.GoalX=last.X;next.GoalY=last.Y;next.GoalRadius=last.Radius;next.GoalSet=true;}
-            next.Validate(_session.Movie.Frames.Count);Options=next;_verified=false;
+            next.Validate(_session.Movie.Frames.Count);
+            LevelPair.Resolve(next.Checkpoints, MapLevels);
+            Options=next;_verified=false;
             Result=new SearchResult{Status="Checkpoints changed",Message="Run a new search for this ordered route.",CheckpointCount=new CheckpointRoute(next).Count};
         }
         public void AppendCheckpoint(float x,float y,float radius)
-        {var points=Options.Checkpoints.ToList();points.Add(new SearchCheckpoint{X=x,Y=y,Radius=radius});SetCheckpoints(points.ToArray());}
+        {
+            var points = Options.Checkpoints.ToList();
+            points.Insert(LevelPair.InsertIndex(points), new SearchCheckpoint { X=x, Y=y, Radius=radius });
+            SetCheckpoints(points.ToArray());
+        }
         public void SetForbiddenZones(ForbiddenZone[] zones)
         {
             if (Busy || _session.SearchPreview) throw new InvalidOperationException("Finish the active search or preview before changing forbidden zones.");
@@ -82,7 +92,7 @@ namespace Igtap.Tas.Runtime
         private CancellationTokenSource _setupCancellation;
         private bool _portableReady, _setupCancelled;
         private readonly BeamGpuCompatibility _gpu = new BeamGpuCompatibility();
-        public SearchOptions Options { get; private set; } = new SearchOptions();
+        public SearchOptions Options { get; private set; } = new SearchOptions { AutomaticFrames = true };
         public SearchResult Result { get; private set; } = new SearchResult();
         public SearchJob Job { get; private set; }
         public bool GameCodeAvailable => _portableHost != null || !string.IsNullOrEmpty(EngineWorkerPath);
@@ -104,6 +114,7 @@ namespace Igtap.Tas.Runtime
                 throw new InvalidOperationException("Pause the TAS and finish the active preview before loading a checkpoint map.");
             _session.Adapter.ValidateLoadedMap(_session.RunStartSetup, true);
             var next = CheckpointLayout.Capture(map, layout).Apply(LayoutMap, Options);
+            LevelPair.Resolve(next.Checkpoints, MapLevels);
             Options = next;
             _verified = false;
             Result = new SearchResult { Status = "Checkpoint map loaded", CheckpointCount = next.Checkpoints.Length,
@@ -111,6 +122,7 @@ namespace Igtap.Tas.Runtime
         }
         public bool ImprovingRoute => Job?.ImproveRoute == true && Result.JobId == Job.Id;
         public bool GpuSupported => _gpu.Supported;
+        public bool GpuSearchSupported => _gpu.SearchSupported;
         internal bool GpuCheckPending => _gpu.Pending;
         public string GpuCompatibility => _gpu.Status;
         internal string WorkerPath { get; set; }
@@ -150,6 +162,7 @@ namespace Igtap.Tas.Runtime
         }
         public void SetGoal(float x, float y)
         {
+            if (LevelPair.Linked(Options.Checkpoints)) throw new InvalidOperationException("Unlink the level before moving the finish.");
             if (Busy || !Movie.Finite(x) || !Movie.Finite(y)) throw new InvalidOperationException("Cannot change this goal while a search is active.");
             Options.GoalX = x; Options.GoalY = y; Options.GoalSet = true; _verified = false;
             if(Options.Checkpoints.Length>0){var last=Options.Checkpoints[Options.Checkpoints.Length-1];last.X=x;last.Y=y;}
@@ -169,6 +182,7 @@ namespace Igtap.Tas.Runtime
             {
                 CheckGpuSupport();
                 if (!GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
+                if (options.GpuSearch && !GpuSearchSupported) throw new InvalidOperationException("GPU Search. " + GpuCompatibility);
             }
             Configure(options);
             if(_engineHostError!=null) throw new InvalidOperationException(_engineHostError);
@@ -209,8 +223,16 @@ namespace Igtap.Tas.Runtime
                 throw new InvalidOperationException("Choose Beam or Wave in Search setup to improve a result.");
             var options = Job.Options.Copy();
             options.Mode = settings.Mode;
+            options.MaintainMomentum = settings.MaintainMomentum;
+            options.TryPauslifts = settings.TryPauslifts && (options.Abilities & SearchAbilities.Dash) != 0;
+            if (!options.TryPauslifts && inputs.Any(input => ((input.Held | input.Press) & Buttons.Menu) != 0))
+                throw new InvalidOperationException("Keep Try Pauslifts enabled to improve a route that uses Menu.");
+            if (options.TryPauslifts && (_session.RunStartSetup?.VmanMode ?? 0) != 0)
+                throw new InvalidOperationException("Pause exits VMAN. Try Pauslifts is unavailable in this mode.");
             options.Workers = settings.Workers;
             options.GpuAssist = settings.GpuAssist;
+            options.GpuSearch = settings.GpuSearch;
+            options.GpuBatchSize = settings.GpuBatchSize;
             options.ExperimentalWorkStealing = settings.ExperimentalWorkStealing;
             options.ExtraWallclipTime = settings.ExtraWallclipTime;
             var requested = settings.Copy();
@@ -218,6 +240,7 @@ namespace Igtap.Tas.Runtime
             if (SearchFiles.Hash(options) != SearchFiles.Hash(requested))
                 throw new InvalidOperationException("Restore the original start, route, limits, and movement options to improve this result.");
             if (options.GpuAssist && !GpuSupported) throw new InvalidOperationException("GPU Assist. " + GpuCompatibility);
+            if (options.GpuSearch && !GpuSearchSupported) throw new InvalidOperationException("GPU Search. " + GpuCompatibility);
             options.Seed = unchecked(options.Seed + 7919);
 
             // Reuse the same paused world and seed the new search with the selected inputs.
@@ -253,8 +276,13 @@ namespace Igtap.Tas.Runtime
                 throw new InvalidOperationException("Pause the TAS at or after the selected start frame and save edits before searching.");
             _session.Adapter.ValidateLoadedMap(_session.RunStartSetup,true);
             _useEngine=!string.IsNullOrEmpty(EngineWorkerPath) && (_session.Adapter as object) is IEngineSearchCapture;
+            LevelPair.ValidateRoute(Options.Checkpoints);
+            if (LevelPair.Linked(Options.Checkpoints) && !_useEngine)
+                throw new InvalidOperationException("Level triggers require the game-code simulator.");
             if (Options.Mode=="wave" && !_useEngine) throw new InvalidOperationException("Wave search requires the prepared local game-code host. Chain and beam remain available.");
             if (Options.TryWallclips && !_useEngine) throw new InvalidOperationException("Wallclip trials require the game-code simulator.");
+            if (Options.TryPauslifts && (!_useEngine || (_session.RunStartSetup?.VmanMode ?? 0) != 0))
+                throw new InvalidOperationException("Try Pauslifts requires the game-code simulator and a non-VMAN run.");
             if (_portableHost != null && !_useEngine) throw new InvalidOperationException("The portable simulator requires the game-code capture adapter.");
             string worker=_useEngine ? EngineWorkerPath : WorkerPath;
             if (!File.Exists(worker)) throw new FileNotFoundException(_useEngine ? "The registered local game-code host is missing. Prepare or register it again." : "The external Solver folder is missing. Install the full Tas Studio package.", worker);
@@ -295,12 +323,14 @@ namespace Igtap.Tas.Runtime
             }
             else _session.Adapter.CaptureSearch(_session, Job);
             PublishMap(Job.Geometry);
+            Job.CourseObjectId = LevelPair.Resolve(Job.Options.Checkpoints, MapLevels)?.ComponentId ?? 0;
             _worker = StartWorker(Job, _directory);
             Result.Simulator=Job.Simulator; Result.Status = "Searching"; Result.Message = "External exploratory simulation running. The game remains paused."; _nextPoll = _resultReadDeadline = 0;
         }
         private Process StartWorker(SearchJob job, string directory)
         {
-            if (job.Options.ForbiddenZones.Length != 0) job.Version = 2;
+            if (job.CourseObjectId != 0) job.Version = 3;
+            else if (job.Options.ForbiddenZones.Length != 0) job.Version = 2;
             job.Validate();
             string path = Path.Combine(directory, "job.json"); SearchFiles.Write(path, job);
             bool engine = job.Simulator == EngineSearchSpec.Backend;
@@ -309,6 +339,20 @@ namespace Igtap.Tas.Runtime
                 WorkingDirectory = Path.GetDirectoryName(worker), UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
             return Process.Start(info) ?? throw new InvalidOperationException("The external solver did not start.");
         }
+        public void ObserveLevelFinish(int componentId)
+        {
+            if ((!_verifying && !_replayingRoute) || Job.CourseObjectId == 0 || _session.Cursor < Job.Options.StartFrame) return;
+            BindReplayLevel();
+            // The trigger fires during physics, before the TAS cursor advances.
+            if (componentId == _replayCourse) _finishCursor = _session.Cursor + 1;
+        }
+        private void BindReplayLevel()
+        {
+            if (_replayCourse != 0 || Job.CourseObjectId == 0) return;
+            var pairs = Levels?.CaptureLevels() ?? Array.Empty<LevelPair>();
+            try { _replayCourse = LevelPair.Resolve(Job.Options.Checkpoints, pairs).ComponentId; }
+            catch (InvalidOperationException e) { _policyFailure ??= e.Message; _replayCourse = int.MinValue; }
+        }
         public void ObserveFrame()
         {
             ObserveForbiddenZones();
@@ -316,7 +360,11 @@ namespace Igtap.Tas.Runtime
             var resources = _session.Adapter.SearchResources(Job.Options.DisabledUpgrades);
             int previous = NativeCheckpoints;
             var previousDifference = _diagnostics.FirstDifferenceFrame;
-            _diagnostics.Observe(_verificationRoute, _session.Cursor, _session.Adapter.SearchWorldPosition(), resources.Alive);
+            BindReplayLevel();
+            var signal = _finishCursor == _session.Cursor ? CourseSignal.Finished :
+                _replayCourse != 0 && Levels?.IsTrackingLevel(_replayCourse) == true ? CourseSignal.Tracking : CourseSignal.Inactive;
+            _diagnostics.Observe(_verificationRoute, _session.Cursor, _session.Adapter.SearchWorldPosition(), resources.Alive, signal,
+                Job.Options.TryPauslifts && _session.Adapter.Player.pauseMenu?.menuOpen == true);
             if (_verifying)
             {
                 Result.CheckpointsReached = NativeCheckpoints;
@@ -418,7 +466,10 @@ namespace Igtap.Tas.Runtime
                         var last=_verificationRoute[_verificationRoute.Count-1];
                         double dx = at.X - last.X, dy = at.Y - last.Y;
                         ObserveResources();
-                        _verified = _policyFailure == null && NativeCheckpoints==_verificationRoute.Count && dx * dx + dy * dy <= last.Radius*last.Radius;
+                        bool finish = last.Gate != null ? _finishCursor == _session.Cursor : dx * dx + dy * dy <= last.Radius*last.Radius;
+                        if (Job.Options.TryPauslifts && _session.Adapter.Player.pauseMenu?.menuOpen == true)
+                            _policyFailure ??= "Rejected because the in-game menu was left open.";
+                        _verified = _policyFailure == null && NativeCheckpoints==_verificationRoute.Count && finish;
                         _verifying = false; Result.Verification = _verified ? "Goal verified in game" : "Rejected";
                         Result.Message = _verified ? "Native replay visited every checkpoint in order and reached the finish. Accept result stages a replacement from frame " + Options.StartFrame + ". Save edits applies it." :
                             _policyFailure ?? "The native replay did not visit every checkpoint in order and finish alive ("+NativeCheckpoints+" / "+_verificationRoute.Count+"). Keep the original TAS and adjust the simulation/search.";
@@ -457,6 +508,7 @@ namespace Igtap.Tas.Runtime
             _trackingResources = false; _policyFailure = null; _verificationPosition = null;
             _diagnostics = new VerificationDiagnostics(Job.Options.StartFrame, Result.Inputs.Length, Result.Path);
             _verificationRoute=new CheckpointRoute(Job.Options);
+            _replayCourse = 0; _finishCursor = -1;
             var candidate = Candidate(Result.Inputs);
             _session.PlaySearchCandidate(candidate, verify: true);
             _previewMovie = candidate; _verifying = true; _verified = false; RouteReplayStatus = "";
@@ -477,6 +529,7 @@ namespace Igtap.Tas.Runtime
             _session.PlaySearchCandidate(candidate, verify: false);
             _replayIndex = index;
             _verificationRoute = new CheckpointRoute(Job.Options);
+            _replayCourse = 0; _finishCursor = -1;
             var route = Result.Routes[index];
             _diagnostics = new VerificationDiagnostics(Job.Options.StartFrame, inputs.Length, route.Winner ? Result.Path : route.Path);
             _previewMovie = candidate; _replayingRoute = true; _verified = false;
@@ -490,6 +543,9 @@ namespace Igtap.Tas.Runtime
             if (inputs.Length > options.FrameLimit) throw new InvalidOperationException("Candidate exceeds the configured horizon.");
             Buttons allowed = ((options.Abilities & SearchAbilities.Jump) != 0 ? Buttons.Jump : 0) |
                 ((options.Abilities & SearchAbilities.Dash) != 0 ? Buttons.Dash : 0);
+            if (options.TryPauslifts && (_session.RunStartSetup?.VmanMode ?? 0) == 0) allowed |= Buttons.Menu;
+            if (options.TryPauslifts && !PausliftPolicy.Balanced(inputs, Job.Start.Previous))
+                throw new InvalidOperationException("This route leaves the pause menu open. Select a route that resumes gameplay.");
             if (inputs.Any(input => !Movie.Finite(input.X) || !Movie.Finite(input.Y) || Math.Abs(input.X) > 1 || Math.Abs(input.Y) > 1 ||
                 ((input.Held | input.Press | input.Release) & ~allowed) != 0))
                 throw new InvalidOperationException("Candidate contains disabled or invalid input actions.");

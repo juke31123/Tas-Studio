@@ -37,15 +37,32 @@ namespace Igtap.Tas.Core.Search
         public bool ExperimentalWorkStealing;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool GpuAssist;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool GpuSearch;
+        public int GpuBatchSize = 16384;
+        public bool ShouldSerializeGpuBatchSize() => GpuSearch;
         public bool UseFrameTarget,SecondsPerCheckpoint,UseCheckpointLookahead;
+        // Old jobs and explicit CLI jobs retain their manual frame limits.
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool AutomaticFrames;
+        [JsonIgnore] public bool UseAutomaticFrames => AutomaticFrames && Mode != "chain";
+        [JsonIgnore] internal int SectionFramesLeft = 20000;
         public int FrameAllowance=1000,CheckpointLookaheadFrames=60;
         public int CheckpointArrivals = 1;
-        [JsonIgnore] public int FrameLimit=>Horizon+(UseFrameTarget?FrameAllowance:0);
+        // Hard safety boundary used for import, replay, and verification. Workers
+        // keep the changing search depth separate from these hashed settings.
+        [JsonIgnore] public int FrameLimit => UseAutomaticFrames
+            ? Math.Min(SectionFramesLeft, Movie.MaxFrames - StartFrame)
+            : Horizon + (UseFrameTarget ? FrameAllowance : 0);
         public SearchCheckpoint[] Checkpoints=Array.Empty<SearchCheckpoint>();
         public const int MaxForbiddenZones = 64;
         public ForbiddenZone[] ForbiddenZones = Array.Empty<ForbiddenZone>();
         public bool ShouldSerializeForbiddenZones() => ForbiddenZones?.Length > 0;
         public string GlitchPolicy = "none";
+        // Jobs written before this option behave like the default-on checkbox.
+        public bool MaintainMomentum = true;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool TryPauslifts;
         [JsonIgnore] public bool TryWallclips => GlitchPolicy == WallclipPolicy;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool ExtraWallclipTime;
@@ -55,7 +72,7 @@ namespace Igtap.Tas.Core.Search
         public void Validate(int frames)
         {
             if (StartFrame < 0 || StartFrame > frames) throw new ArgumentException("Start frame must be within the recorded TAS.");
-            if(Horizon<1||Horizon>20000||FrameAllowance<0||FrameAllowance>20000||FrameLimit>20000||FrameLimit>Movie.MaxFrames-StartFrame)
+            if(Horizon<1||Horizon>20000||FrameAllowance<0||FrameAllowance>20000||FrameLimit<1||FrameLimit>20000||FrameLimit>Movie.MaxFrames-StartFrame)
                 throw new ArgumentException("Use 1-20000 frames. In target mode, target + extra frames must not exceed 20000 or the remaining TAS capacity.");
             if (Seconds < 1 || Seconds > 86400 || Workers < 1 || Workers > 32 ||
                 BeamWidth < 1 || BeamWidth > 4096 || ChunkFrames < 1 || ChunkFrames > 30) throw new ArgumentException("Invalid search budget.");
@@ -71,7 +88,11 @@ namespace Igtap.Tas.Core.Search
             if (Mode != "beam" && Mode != "chain" && Mode != "wave") throw new ArgumentException("Unknown search mode.");
             if (TryWallclips && (Mode == "chain" || (Abilities & SearchAbilities.Jump) == 0))
                 throw new ArgumentException("Wallclip trials need Jump enabled and Beam or Wave search.");
+            if (TryPauslifts && (Mode == "chain" || (Abilities & SearchAbilities.Dash) == 0))
+                throw new ArgumentException("Try Pauslifts requires Dash and Beam or Wave search.");
             if (GpuAssist && Mode != "beam") throw new ArgumentException("GPU Assist is available for Beam search.");
+            if (GpuSearch && (!GpuAssist || (GpuBatchSize != 16384 && GpuBatchSize != 32768 && GpuBatchSize != 65536)))
+                throw new ArgumentException("GPU Search requires Beam GPU acceleration and a batch of 16384, 32768 or 65536.");
             if(CheckpointLookaheadFrames<1||CheckpointLookaheadFrames>20000)throw new ArgumentException("Lookahead must be 1-20000 frames.");
             if (CheckpointArrivals < 1 || CheckpointArrivals > 8) throw new ArgumentException("Keep 1-8 arrivals per checkpoint.");
             if(UseCheckpointLookahead&&!SecondsPerCheckpoint)throw new ArgumentException("Checkpoint lookahead requires per-checkpoint time budgets.");
@@ -99,6 +120,11 @@ namespace Igtap.Tas.Core.Search
         // stop here because the live body is owned by the game-code worker.
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool PhysicsBox;
+        // Zero retains the ordinary solid behavior of older captures.
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool BlocksGroundRay;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IgnoreGroundRay;
         public float MinX, MinY, MaxX, MaxY;
         public MotionVector[] Vertices = Array.Empty<MotionVector>();
         public float Radius;
@@ -112,15 +138,19 @@ namespace Igtap.Tas.Core.Search
         public long Pus;
         public float Scale = 1, FreezeRemaining;
         public int WallJumps, Checkpoint;
+        [JsonIgnore] public CourseSignal Course;
+        [JsonIgnore] public bool MenuOpen;
         [JsonIgnore] public int BoxKey;
+        [JsonIgnore] public float HorizontalTarget;
         [JsonIgnore] public object BackendState;
         public SearchState Copy() => new SearchState { Player = Player.Copy(), Previous = Previous, Phase = Phase, Time = Time,
-            Pus = Pus, Scale = Scale, FreezeRemaining = FreezeRemaining, WallJumps = WallJumps, Checkpoint=Checkpoint, BoxKey=BoxKey, BackendState = BackendState };
+            Pus = Pus, Scale = Scale, FreezeRemaining = FreezeRemaining, WallJumps = WallJumps, Checkpoint=Checkpoint, Course=Course, MenuOpen=MenuOpen, BoxKey=BoxKey, HorizontalTarget=HorizontalTarget, BackendState = BackendState };
     }
     public sealed class SearchJob
     {
         public const string Backend = "static-platform-experimental-v1";
         public int Version = 1, Fps;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public int CourseObjectId;
         public string Id = Guid.NewGuid().ToString("N"), MovieHash = "", PrefixHash = "", GameHash = "", Scene = "";
         public string Simulator = Backend;
         public string CustomMapId="",CustomMapName="",CustomMapHash="";
@@ -146,6 +176,7 @@ namespace Igtap.Tas.Core.Search
         [JsonIgnore] internal bool CollectArrivals;
         [JsonIgnore] internal GeometryGuide Guide;
         [JsonIgnore] internal WallclipTimeBudget WallclipTime;
+        [JsonIgnore] internal long PausliftTrials;
         public SearchJob CopyForSearch(){var copy=(SearchJob)MemberwiseClone();copy.Options=Options.Copy();copy.Start=Start.Copy();return copy;}
         public void Validate()
         {
@@ -154,13 +185,23 @@ namespace Igtap.Tas.Core.Search
                 CustomMapCatalog.ValidateId(CustomMapId);
                 if(CustomMapHash==null||CustomMapHash.Length!=64||Array.Exists(CustomMapHash.ToCharArray(),c=>!Uri.IsHexDigit(c)))throw new InvalidDataException("Missing custom-map capture identity.");
             }
-            if ((Version != 1 && Version != 2) || (Simulator != Backend && Simulator != EngineSearchSpec.Backend) || string.IsNullOrEmpty(Id) || Options == null || Start?.Player == null || Parameters == null || Geometry == null || Geometry.Length > 200000)
+            if ((Version < 1 || Version > 3) || (Simulator != Backend && Simulator != EngineSearchSpec.Backend) || string.IsNullOrEmpty(Id) || Options == null || Start?.Player == null || Parameters == null || Geometry == null || Geometry.Length > 200000)
                 throw new InvalidDataException("Unsupported/incomplete search job.");
             if (Simulator == EngineSearchSpec.Backend) (Engine ?? throw new InvalidDataException("Missing game-code capture.")).Validate();
             else if (Engine != null) throw new InvalidDataException("Engine capture supplied to a static search.");
             if (Options.TryWallclips && Simulator != EngineSearchSpec.Backend)
                 throw new NotSupportedException("Wallclip trials require the game-code simulator.");
+            if (Options.TryPauslifts && Simulator != EngineSearchSpec.Backend)
+                throw new NotSupportedException("Try Pauslifts requires the game-code simulator.");
             Options.Validate(Options.StartFrame);
+            if (Objective == null)
+            {
+                LevelPair.ValidateRoute(Options.Checkpoints);
+                if (LevelPair.Linked(Options.Checkpoints) != (CourseObjectId != 0))
+                    throw new InvalidDataException("Level triggers must be bound to the captured course.");
+            }
+            if (CourseObjectId != 0 && (Version != 3 || Simulator != EngineSearchSpec.Backend))
+                throw new NotSupportedException("Level triggers require the updated game-code simulator.");
             if (ImproveRoute && (Options.Mode == "chain" || SeedInputs == null || SeedInputs.Length == 0 || SeedInputs.Length > Options.FrameLimit))
                 throw new InvalidDataException("Route improvement needs a seed within the frame limit and Beam or Wave search.");
             if(Options.Mode=="wave" && Simulator!=EngineSearchSpec.Backend) throw new NotSupportedException("Wave search requires the prepared game-code host.");
@@ -222,11 +263,11 @@ namespace Igtap.Tas.Core.Search
             if (path?.Length == length + 1) _path = path;
         }
 
-        public void Observe(CheckpointRoute route, int cursor, MotionVector at, bool alive)
+        public void Observe(CheckpointRoute route, int cursor, MotionVector at, bool alive, CourseSignal course = CourseSignal.Inactive, bool menuOpen = false)
         {
             int count = cursor - _start;
             if (count < 0 || count > _length || DeathFrame.HasValue) return;
-            if (alive) CheckpointsReached = route.Advance(CheckpointsReached, at);
+            if (alive) CheckpointsReached = route.Advance(CheckpointsReached, at, course, menuOpen);
             else DeathFrame = Math.Max(_start, cursor - 1);
             // Path[0] is the paused snapshot. A native replay can still have
             // a pending transform sync at that boundary. Compare completed inputs.
@@ -247,12 +288,14 @@ namespace Igtap.Tas.Core.Search
         public string Status = "Ready", Message = "", Verification = "Unverified";
         public string Algorithm = "";
         public long ArchiveCells, Splices, PlateauDrifts, StateHits, StateReplays;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public long WaveTiesBehind, WaveShifts;
         public long ReplayFrames, Refinements, CacheBytes;
         public long StolenTasks, WorkerTasks;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public long GpuRollouts, GpuProposals;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public long WallclipTrials;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public long PausliftTrials;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public int WallclipExtraSeconds, StageWallclipExtraSeconds;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
@@ -261,6 +304,8 @@ namespace Igtap.Tas.Core.Search
         public long Evaluated, SimulatedFrames, Pus, Unsupported, Reached;
         public long ChainCombinations;
         public int Depth, BestFrames = -1;
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int EstimatedFrames, ActiveFrameLimit, FrameExpansions;
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public int ImprovementBaselineFrames;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
@@ -406,6 +451,10 @@ namespace Igtap.Tas.Core.Search
     internal interface IWallclipSearchSimulation
     {
         FrameInput[][] WallclipInputs(int framesRemaining);
+    }
+    internal interface IPausliftSearchSimulation
+    {
+        FrameInput[][] PausliftInputs(int framesRemaining, Func<bool> stop);
     }
     // Optional acceleration. Tokens belong to one simulator and must only be
     // captured/restored on its owning worker; they never enter a search job.

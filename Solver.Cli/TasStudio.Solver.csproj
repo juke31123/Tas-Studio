@@ -1,10 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>TasStudio.Solver</AssemblyName><EnableDefaultCompileItems>false</EnableDefaultCompileItems><LangVersion>latest</LangVersion><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
+  <Import Project="../Engine.Host/Gpu/BeamGpu.targets" />
   <ItemGroup>
     <None Update="Newtonsoft-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="Program.cs;../Core/**/*.cs" />
-    <Compile Include="../Engine.Host/Gpu/*.cs" />
-    <EmbeddedResource Include="../Engine.Host/Gpu/BeamScreen.cl" LogicalName="TasStudio.BeamScreen.cl" />
+    <Compile Include="../Engine.Host/Gpu/BeamGpuAssist.cs;../Engine.Host/Gpu/BeamTerrain.cs" />
     <Reference Include="Newtonsoft.Json"><HintPath>$(ManagedDir)/Newtonsoft.Json.dll</HintPath><Private>true</Private></Reference>
   </ItemGroup>
 </Project>

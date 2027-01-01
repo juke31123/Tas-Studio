@@ -38,7 +38,7 @@ namespace Igtap.Tas.Core.Search
             using var simulations = new ThreadLocal<ISearchSimulation>(() => new RouteSearchSimulation(factory == null ? new StaticPlatformSimulation(job) : factory(job),route), true);
             Parallel.For(0, firstChoices, new ParallelOptions { MaxDegreeOfParallelism = job.Options.Workers }, first =>
             {
-                var sim = simulations.Value;var root=job.Start.Copy();root.Checkpoint=route.Advance(0,sim.State.Player.Position);sim.Restore(root);
+                var sim = simulations.Value;var root=job.Start.Copy();root.Checkpoint=route.AdvanceState(0,sim.State);sim.Restore(root);
                 var inputs = new List<FrameInput>(job.Options.FrameLimit); var path = new List<MotionVector> { sim.State.Player.Position };
                 void Explore(int actionIndex)
                 {

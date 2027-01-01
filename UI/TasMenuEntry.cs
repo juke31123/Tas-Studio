@@ -23,13 +23,24 @@ namespace Igtap.Tas.UI
             host.Events.On("recharge.scene_loaded", _sceneLoaded);
         }
         public void Refresh() => Install(PauseMenuHelper.FindMenu());
-        private void Install(pauseMenuScript menu)
+        public void Open()
         {
-            if (menu == null) return;
+            // The main menu has a new canvas after the replay scene unloads.
+            var menu = PauseMenuHelper.FindMenu();
+            var panel = Install(menu);
+            if (panel == null) throw new InvalidOperationException("The Mods menu is unavailable.");
+            if (!menu.menuOpen) menu.menuButtonPressed();
+            PauseMenuHelper.MainBit(menu).SetActive(false);
+            panel.SetActive(true);
+        }
+        private GameObject Install(pauseMenuScript menu)
+        {
+            if (menu == null) return null;
             var panel = PauseMenuHelper.AddPanelRow(menu, "IgtapTasStudio", "Tas Studio v" + StudioVersion.Text);
             _panels.RemoveAll(p => p == null);
-            if (panel == null || _panels.Contains(panel)) return;
+            if (panel == null || _panels.Contains(panel)) return panel;
             _panels.Add(panel); _build(panel);
+            return panel;
         }
         public void Dispose()
         {

@@ -33,7 +33,7 @@ internal static class EnginePackageTests
             files.Add(new EngineHostPackage.PackageFile { Path = name, Sha256 = EngineHostPackage.HashFile(path) });
         }
         EngineHostPackage.PackageManifest Fresh() => new EngineHostPackage.PackageManifest {
-            ReferenceCommit = "134d96c6011dd729e75f86f95d6fc16382538aff", GameSha256 = EngineHostPackage.HashFile(game), Files = files.ToArray() };
+            ReferenceCommit = EngineHostPackage.ReferenceRevision, GameSha256 = EngineHostPackage.HashFile(game), Files = files.ToArray() };
         void Save(EngineHostPackage.PackageManifest value) => SearchFiles.Write(manifestPath, value);
         try
         {
@@ -66,6 +66,8 @@ internal static class EnginePackageTests
             File.Delete(original);
             manifest = Fresh(); manifest.ReferenceCommit = new string('0', 40); Save(manifest);
             Reject(() => package.Validate(CancellationToken.None), "An unsupported reference runtime is rejected.");
+            manifest = Fresh(); manifest.ReferenceCommit = "134d96c6011dd729e75f86f95d6fc16382538aff"; Save(manifest);
+            Reject(() => package.Validate(CancellationToken.None), "Detect a mixed install with the pre-shift Wave runtime.");
             manifest = Fresh(); manifest.Files = new[] { files[0] }; Save(manifest);
             Reject(() => package.Validate(CancellationToken.None), "Partial installs cannot silently fall back to the approximate solver.");
             foreach (string bad in new[] { "../outside.dll", "/outside.dll", "C:/outside.dll", "Host/../bad.dll", "Host\\bad.dll", "Host//bad.dll", "Host/Assembly-CSharp.dll" })

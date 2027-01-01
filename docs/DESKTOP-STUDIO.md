@@ -47,7 +47,9 @@ The in-game settings panel scales to fit within 90% of the visible viewport widt
 
 Start in the game's **Settings / Mods > Tas Studio** page. It offers Create New Tas, a paged saved-movie browser, and Start Replay. Creation includes new game, all fifteen level starts, the area/overgrown setup, abilities, up to two air dashes and one extra air jump, refill orbs and zippers. Nothing opens automatically at game startup.
 
-After startup loading and warmup complete, recording or replay pauses at frame zero and opens Studio and Frame Editor. Both run inside IGTAP on a dedicated native UI thread. The optional Path finder control window uses that thread too. Its computational Solver executable needs .NET 10; the control windows themselves have no Desktop Runtime dependency. No floating in-game editor, savestate/stats windows or TAS banner remain.
+**Start Replay** plays the selected TAS after startup checks without opening desktop windows. Once the main menu reloads, Tas Studio settings reopen with the playback result. **Create New TAS** opens Studio and Frame Editor paused at frame zero. **Continue editing** opens them paused after the last recorded input.
+
+Both editors run inside IGTAP on a dedicated native UI thread. The optional Path finder control window uses that thread too. Its computational Solver executable needs .NET 10. The control windows have no Desktop Runtime dependency.
 
 ## Controls
 

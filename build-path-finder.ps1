@@ -6,6 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 & (Join-Path $root 'prepare-engine-host.ps1') -UpstreamRoot $UpstreamRoot -ManagedDir $ManagedDir
+$pinned = (Get-Content -Raw -LiteralPath (Join-Path $root 'Engine.Host\bin\Release\net10.0\engine-host.manifest.json') | ConvertFrom-Json).ReferenceCommit
+if ($pinned -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing prepared host revision.' }
 $reference = Join-Path $root 'Engine.Host\obj\reference'
 $staging = Join-Path $root ('artifacts\portable-staging\' + [Guid]::NewGuid().ToString('N'))
 $hostOutput = Join-Path $staging 'Host'
@@ -43,12 +45,12 @@ foreach ($folder in $hostAssets.packageFolders.PSObject.Properties.Name) {
 if (!$runtimePackage) { throw 'The .NET runtime license and third-party notices are required for the portable package.' }
 Copy-Item -LiteralPath (Join-Path $runtimePackage 'LICENSE.TXT') -Destination (Join-Path $notices 'NET-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $runtimePackage 'THIRD-PARTY-NOTICES.TXT') -Destination (Join-Path $notices 'NET-THIRD-PARTY-NOTICES.txt')
-@'
+@"
 Tas Studio external simulator
 
 Wave search, the assembly preparation tool, Unity compatibility layer and
 Box2D integration adapt ChandlerFerry/IGTAPTasMod at commit
-134d96c6011dd729e75f86f95d6fc16382538aff.
+$pinned.
 Source: https://github.com/ChandlerFerry/IGTAPTasMod
 Tas Studio frame integration: https://github.com/juke31123/Tas-Studio
 
@@ -58,7 +60,7 @@ NET-THIRD-PARTY-NOTICES.txt in this directory.
 The game assembly is deliberately excluded. On first search, the preparation
 tool reads the installed game and generates a private local simulator copy.
 No installed game file is changed. Do not redistribute the generated copy.
-'@ | Set-Content -LiteralPath (Join-Path $notices 'SOURCES.txt') -Encoding UTF8
+"@ | Set-Content -LiteralPath (Join-Path $notices 'SOURCES.txt') -Encoding UTF8
 
 $files = @()
 foreach ($file in (Get-ChildItem -LiteralPath $staging -File -Recurse | Sort-Object FullName)) {
@@ -72,7 +74,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $staging -File -Recurse | Sort-Obj
     $files += [ordered]@{ Path = $relative; Sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash }
 }
 $manifest = [ordered]@{
-    Version = 1; FrameAdapter = 1; ReferenceCommit = '134d96c6011dd729e75f86f95d6fc16382538aff'
+    Version = 1; FrameAdapter = 1; ReferenceCommit = $pinned
     GameSha256 = (Get-FileHash -LiteralPath (Join-Path $ManagedDir 'Assembly-CSharp.dll') -Algorithm SHA256).Hash
     Files = $files
 }

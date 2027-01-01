@@ -4,7 +4,9 @@ param(
     [switch]$RegisterForGame
 )
 $ErrorActionPreference = 'Stop'
-$pinned = '134d96c6011dd729e75f86f95d6fc16382538aff'
+$packageSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Core\Search\EngineHostPackage.cs'))
+if ($packageSource -cnotmatch 'public const string ReferenceRevision = "([0-9a-f]{40})";') { throw 'Missing Path finder reference revision.' }
+$pinned = $Matches[1]
 $upstream = (Resolve-Path -LiteralPath $UpstreamRoot).Path
 $commitOutput = & git -c "safe.directory=$upstream" -C $upstream rev-parse HEAD
 $commit = if ($commitOutput) { $commitOutput.Trim() } else { '' }
@@ -30,13 +32,9 @@ $escapedCore = [System.Security.SecurityElement]::Escape((Join-Path $PSScriptRoo
 $escapedGpu = [System.Security.SecurityElement]::Escape((Join-Path $hostRoot 'Gpu'))
 @"
 <Project>
-  <PropertyGroup Condition="'`$(AssemblyName)' == 'IGTAP.EngineSim.Prep'">
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-  </PropertyGroup>
+  <Import Project="$escapedGpu\BeamGpu.targets" Condition="'`$(MSBuildProjectName)' == 'IGTAP.EngineSim.Prep'" />
   <ItemGroup Condition="'`$(AssemblyName)' == 'IGTAP.EngineSim.Prep'">
     <Compile Include="$escapedCompatibility\RechargeAssemblySource.cs" />
-    <Compile Include="$escapedGpu\OpenClBeamDevice.cs;$escapedGpu\GpuCheckCommand.cs" />
-    <EmbeddedResource Include="$escapedGpu\BeamScreen.cl" LogicalName="TasStudio.BeamScreen.cl" />
   </ItemGroup>
   <ItemGroup Condition="'`$(AssemblyName)' == 'IGTAP.UnityShim'">
     <Compile Include="$escapedCompatibility\FrameControls.cs" />
@@ -71,7 +69,7 @@ $readGame = 'AssemblyDefinition game = Load(managedDir, "Assembly-CSharp.dll");'
 $writeGame = 'game.Write(Path.Combine(outDir, "Assembly-CSharp.dll"));'
 $dispatch = 'switch (args.FirstOrDefault())'
 if (!$prep.Contains($readGame) -or !$prep.Contains($writeGame) -or !$prep.Contains($dispatch)) { throw 'Unexpected game retargeting entry point.' }
-$prep = $prep.Replace($dispatch, 'if (args.Length == 1 && args[0] == "gpu-check") return GpuCheckCommand.Run();' + "`n            " + $dispatch)
+$prep = $prep.Replace($dispatch, 'if (args.Length is 1 or 2 && args[0] == "gpu-check") return GpuCheckCommand.Run(args.Length == 2 ? args[1] : null);' + "`n            " + $dispatch)
 $readOffset = $prep.IndexOf($readGame, $prep.IndexOf('static int Retarget(', [StringComparison]::Ordinal), [StringComparison]::Ordinal)
 $prep = $prep.Remove($readOffset, $readGame.Length).Insert($readOffset,
     'string source = RechargeAssemblySource.SelectFile(managedDir);' + "`n" +
@@ -306,39 +304,49 @@ $shop=$shop.Replace($purchaseGuard,'if (_sim.Physics.StudioFrames) _sim.StudioCh
 # of MacroEngine input ticks. Only the ignored dependency copy is changed.
 $simulationPath = Join-Path $cache 'enginesim\Runtime\Simulation.cs'
 $simulation = [IO.File]::ReadAllText($simulationPath)
+# A Studio Menu press is a real one-row action, independent of upstream macro pause offsets.
+if (!$simulation.Contains('public bool held, press, release, dash;') -or !$simulation.Contains('dash == o.dash &&')) { throw 'Unexpected Wave tick representation.' }
+$simulation = $simulation.Replace('public bool held, press, release, dash;', 'public bool held, press, release, dash, studioMenu;').Replace('dash == o.dash &&', 'dash == o.dash && studioMenu == o.studioMenu &&')
 if (!$simulation.Contains('public sealed class SimSnapshot')) { throw 'Unexpected snapshot declaration.' }
+$courseFinish = 'if (savePositionData) LastCourseTime = time;'
+if (!$simulation.Contains($courseFinish)) { throw 'Unexpected course finish handler.' }
+$simulation = $simulation.Replace($courseFinish, 'if (savePositionData) { LastCourseTime = time; if (course == _studioCourse && player == Player.gameObject) StudioCourseFinished = true; }')
 [IO.File]::WriteAllText($simulationPath, $simulation.Replace('public sealed class SimSnapshot', 'public sealed partial class SimSnapshot'))
 $solverPath = Join-Path $cache 'enginesim\Runtime\OfflineSolver.cs'
 $solver = [IO.File]::ReadAllText($solverPath)
 $loop = '                while (!_owner._stop && !_owner.Spent)'
-$wallclipRoot = @'
+$techniqueRoot = @'
                 if (_sim.StudioBoxSeeds != null)
                     foreach (var rows in _sim.StudioBoxSeeds)
                     {
                         if (_owner._stop || _owner.Spent) break;
                         Try(rows, "physics box");
                     }
-                foreach (var wallclip in _sim.StudioWallclipRootTrials())
+                foreach (var sequence in _sim.StudioTechniqueRootTrials())
                 {
                     if (_owner._stop || _owner.Spent) break;
-                    Interlocked.Increment(ref _owner.StudioWallclipTrials);
-                    Try(wallclip, "wallclip");
+                    bool lift = sequence.Exists(row => row.studioMenu);
+                    bool boost = !lift && sequence.Exists(row => row.dash);
+                    if (!lift && !boost) Interlocked.Increment(ref _owner.StudioWallclipTrials);
+                    Try(sequence, lift ? "pauslift" : boost ? "momentum" : "wallclip");
                 }
 '@
 if (($solver.Split([string[]]@($loop),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected Wave worker loop boundary.' }
-$solver = $solver.Replace($loop,$wallclipRoot + "`n" + $loop)
+$solver = $solver.Replace($loop,$techniqueRoot + "`n" + $loop)
 $burst = '                List<InputTick> inputs = RandomBurst(chosen.Source.ToList(chosen.Length));'
-$wallclipTrial = @'
-                if (_sim.StudioWallclipTrial(from, chosen.Length) is List<InputTick> wallclip)
+$techniqueTrial = @'
+                if (_sim.StudioTechniqueTrial(from, chosen.Length) is List<InputTick> sequence)
                 {
                     var trial = chosen.Source.ToList(chosen.Length);
-                    trial.AddRange(wallclip);
-                    Interlocked.Increment(ref _owner.StudioWallclipTrials);
-                    Try(trial, "wallclip", from);
+                    trial.AddRange(sequence);
+                    bool lift = sequence.Exists(row => row.studioMenu);
+                    bool boost = !lift && sequence.Exists(row => row.dash);
+                    if (!lift && !boost) Interlocked.Increment(ref _owner.StudioWallclipTrials);
+                    Try(trial, lift ? "pauslift" : boost ? "momentum" : "wallclip", from);
                 }
 '@
 if (($solver.Split([string[]]@($burst),[StringSplitOptions]::None).Length-1) -ne 1) { throw 'Unexpected Wave exploration boundary.' }
-$solver = $solver.Replace($burst,$wallclipTrial + "`n" + $burst)
+$solver = $solver.Replace($burst,$techniqueTrial + "`n" + $burst)
 $solverChanges = [ordered]@{
     'public sealed class OfflineSolver' = 'public sealed partial class OfflineSolver'
     '_sim.Capture(tick)' = '_sim.StudioSearchCapture(tick)'
@@ -346,6 +354,9 @@ $solverChanges = [ordered]@{
     '_sim.Elapsed(' = '_sim.StudioSearchElapsed('
     '_sim.Fingerprint()' = '_sim.StudioSearchFingerprint()'
     '_sim.Engine.InputsExhausted' = '_sim.StudioSearchInputsExhausted'
+    'Cell chosen = Draw();' = 'Cell chosen = _sim.StudioDiversify?.Invoke() == true && _rng.Next(5) == 0 ? _pool[_rng.Next(_poolCount)] : Draw();'
+    'replay.Step[tick] = (int)_sim.Engine.PhysicsTicks;' = 'replay.Step[tick] = _sim.StudioSearchPhysicsTicks;'
+    'IsPressOrDash(gone) || gone.release || gone.reset) return;' = 'IsPressOrDash(gone) || gone.release || gone.reset || !StudioShiftAllowed(t, p, q, sooner)) return; Interlocked.Increment(ref _owner.StudioShifts);'
     'float distance = _guide != null ? _guide.Distance(_sim.PlayerAtCapture, _waypoints) : _goalMode ? GoalDistance(_sim) : float.NaN;' = 'float distance = _sim.StudioGuideDistance?.Invoke(_waypoints) ?? (_guide != null ? _guide.Distance(_sim.PlayerAtCapture, _waypoints) : _goalMode ? GoalDistance(_sim) : float.NaN);'
     '_goalMode = sim.Goals != null;' = '_goalMode = sim.Goals != null && !sim.StudioHasCheckpoints;'
     'List<InputTick> inputs = _runInputs;' = 'if (_sim.StudioHasCheckpoints) _waypoints = _sim.StudioCheckpoint; List<InputTick> inputs = _runInputs;'

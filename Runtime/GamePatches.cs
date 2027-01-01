@@ -65,9 +65,20 @@ namespace Igtap.Tas.Runtime
                         finalizer: menuUpdate ? new HarmonyMethod(typeof(GamePatches), nameof(MenuUpdateFinished)) : null);
                     PatchedMethods++;
                 }
+                _harmony.Patch(AccessTools.Method(typeof(courseScript), "stopTracking", new[]{typeof(GameObject), typeof(bool)}),
+                    prefix: new HarmonyMethod(typeof(GamePatches), nameof(CourseStopping)));
+                PatchedMethods++;
                 CustomMaps.Install(_harmony);
             }
             catch { Dispose(); throw; }
+        }
+
+        private static void CourseStopping(courseScript __instance, GameObject __0, bool __1, bool ___tracking)
+        {
+            var session = Session;
+            if (__1 && ___tracking && session?.PathFinder != null && session.Adapter.Player != null &&
+                __0 == session.Adapter.Player.gameObject)
+                session.PathFinder.ObserveLevelFinish(__instance.GetInstanceID());
         }
 
         private static void RefillUsed(Movement __0)

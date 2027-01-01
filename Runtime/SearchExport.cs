@@ -61,6 +61,13 @@ namespace Igtap.Tas.Runtime
             job.WallJumpUnlocked = player.wallJumpUnlocked; job.OmniDashUnlocked = player.omniDashUnlocked;
             if (!mapOnly) job.StartingUnlocks = SearchAbilityState.Unlocks(player);
             var shapes = new List<SearchBody>();
+            // The outer foot and the blocking ray use different layers. Read
+            // both from the current character once for the whole capture.
+            int Mask(string name, int fallback) =>
+                typeof(Movement).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+                    ?.GetValue(player) is LayerMask mask ? mask.value : fallback;
+            int ground = Mask("groundRaycastLayer", -1);
+            int blocking = Mask("blockingGroundRaycastLayer", 0);
             foreach (var collider in UnityEngine.Object.FindObjectsByType<Collider2D>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
                 if (collider == null || collider.attachedRigidbody == body || collider.transform.IsChildOf(player.transform) ||
@@ -106,6 +113,7 @@ namespace Igtap.Tas.Runtime
                         else { represented = false; break; }
                         foreach (var vertices in polygons)
                             exported.Add(new SearchBody { Id = collider.name + ":" + i + ":" + exported.Count, Kind = collider.isTrigger ? kind : "solid", Vertices = vertices, Radius = shape.radius,
+                                BlocksGroundRay = (worldLayer & blocking) != 0, IgnoreGroundRay = (worldLayer & ground) == 0,
                                 MinX = vertices.Min(v => v.X), MinY = vertices.Min(v => v.Y), MaxX = vertices.Max(v => v.X), MaxY = vertices.Max(v => v.Y) });
                     }
                     if (represented) { shapes.AddRange(exported); continue; }
@@ -113,6 +121,7 @@ namespace Igtap.Tas.Runtime
                 // Goal/gate and decorative triggers cannot be treated as proven
                 // inert. Native verification and future providers decide effects.
                 shapes.Add(new SearchBody { Id = collider.name + "#" + collider.GetInstanceID(), Kind = kind,
+                    BlocksGroundRay = (worldLayer & blocking) != 0, IgnoreGroundRay = (worldLayer & ground) == 0,
                     PhysicsBox = box != null && !staticShape && collider.attachedRigidbody != null &&
                         collider.attachedRigidbody.GetComponents<MonoBehaviour>().Any(s => s != null && s.isActiveAndEnabled && RechargeContactCapture.IsPhysicsBox(s)),
                     MinX = b.min.x - shift.x, MinY = b.min.y - shift.y, MaxX = b.max.x - shift.x, MaxY = b.max.y - shift.y });

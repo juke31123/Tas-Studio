@@ -13,7 +13,7 @@ using Igtap.Tas.Runtime;
 using UnityEngine;
 using ClimbEntry = Igtap.Tas.Core.Search.WallclipInputs.ClimbEntry;
 
-internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation, IBoxSearchSimulation
+internal sealed partial class EngineSearchSimulation : IBranchSearchSimulation, IWallclipSearchSimulation, IBoxSearchSimulation, IPausliftSearchSimulation, IMomentumSearchSimulation
 {
     // Nodes shared by a beam contain immutable input history, not another
     // worker's engine objects. Each worker reconstructs/caches its own states.
@@ -61,6 +61,131 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
     private static readonly FieldInfo GroundLayers = Field("groundRaycastLayer");
     public SearchState State { get; private set; }
     internal Simulation Native => _simulation;
+
+    internal float HorizontalTarget() => _job.Options.MaintainMomentum
+        ? MomentumPolicy.HorizontalTarget(_job.Options, _job.Parameters, _simulation.Player.dashUnlocked, _simulation.Player.omniDashUnlocked)
+        : 0;
+
+    public FrameInput[][] MomentumInputs(int framesRemaining, SearchCheckpoint target, bool start, Func<bool> stop)
+    {
+        var p = _simulation.Player;
+        if (!MomentumPolicy.CanTryLaunch(_job.Options) || !p.dashUnlocked ||
+            p.airDashesLeft <= 0 || p.dashCooldown > .02f || p.OnWall || p.dashActive ||
+            (int)p.cutsceneMode != 0 || p.pauseMenu.menuOpen || Time.timeScale <= 0 ||
+            (_simulation.StudioHeldButtons & (int)(Buttons.Dash | Buttons.Dash2)) != 0 ||
+            framesRemaining < _job.Fps / 10) return Array.Empty<FrameInput[]>();
+
+        var body = _simulation.Physics.PlayerBody();
+        bool omni = p.omniDashUnlocked && MomentumPolicy.CanTryBounces(_job.Options);
+        float dx = target.X - (body.px - _simulation.WorldOriginInScene.x);
+        int side = Math.Sign(dx);
+        if (p.onGround)
+        {
+            // Don't replace a faster incoming boost with a slower super.
+            if (Math.Abs(dx) < 40 || side * p.momentum.x >= 900 ||
+                (!start && (_simulation.StudioPus % 5 != 0 || Math.Abs(body.vx) < 300))) return Array.Empty<FrameInput[]>();
+            var launch = MomentumPolicy.Super(_job.Fps, framesRemaining, side);
+            if (launch.Length == 0) return Array.Empty<FrameInput[]>();
+            if (omni && start && Math.Abs(dx) >= 300 && framesRemaining >= _job.Fps / 3)
+            {
+                var chain = BounceChain(side, framesRemaining, Math.Abs(dx), stop);
+                if (chain.Length > 0) return new[] { launch, chain };
+            }
+            return new[] { launch };
+        }
+        if (!omni) return Array.Empty<FrameInput[]>();
+        if (Math.Abs(body.vx) < 300) return Array.Empty<FrameInput[]>();
+        // A ray only proposes timing. Every input still goes through Movement,
+        // collisions, ability restrictions, checkpoint and hazard checks.
+        int layers = ((LayerMask)GroundLayers.GetValue(p)).value;
+        RaycastHit2D Floor(float x) => _simulation.Physics.Raycast(new Vector2(x, body.py), new Vector2(0, -1), 270, layers);
+        bool Solid(RaycastHit2D floor) => floor.collider != null && !floor.collider.isTrigger && floor.normal.y >= .65f;
+        var hit = Floor(body.px);
+        // The leading foot can land on a platform before the pivot is over it.
+        if (!Solid(hit)) hit = Floor(body.px + Math.Sign(body.vx) * 20);
+        if (!Solid(hit)) return Array.Empty<FrameInput[]>();
+        var trials = MomentumPolicy.Trials(_job.Fps, framesRemaining, body.vx, p.momentum.x, hit.distance, _job.Parameters.DashSpeed * 10);
+        if (side * p.momentum.x >= 900 && side * body.vx > 0 &&
+            (start || p.dashCooldown >= 0) && framesRemaining >= _job.Fps / 5)
+        {
+            // One linked continuation from an airborne start. Later expansions
+            // only probe one landing at the first available cooldown tick.
+            var chain = BounceChain(side, start ? framesRemaining : Math.Min(framesRemaining, _job.Fps / 2),
+                Math.Abs(dx), stop);
+            if (chain.Length > 0) return trials.Append(chain).ToArray();
+        }
+        return trials;
+    }
+
+    // Generate an ordinary input sequence on a private branch. Observe actual
+    // PUs (including freezes) instead of assuming a fixed render-frame delay.
+    // Both solvers replay and validate the returned inputs from the parent.
+    private FrameInput[] BounceChain(int side, int remaining, float distance, Func<bool> stop)
+    {
+        var snapshot = _simulation.CaptureStudioState();
+        bool valid = _historyValid;
+        var priorResources = _resources;
+        var previous = PreviousSearchInput();
+        var player = _simulation.Player;
+        float startX = WorldPosition().X;
+        int limit = Math.Min(remaining, _job.Fps * 7);
+        var rows = new List<FrameInput>(Math.Min(limit, 128));
+        bool Tick(int x, Buttons held = 0, int y = 0)
+        {
+            var row = new FrameInput { X = side * x, Y = y, Held = held };
+            int before = _simulation.StudioPus;
+            do
+            {
+                if (rows.Count >= limit || (rows.Count % 16 == 0 && stop()) ||
+                    !StepNative(row, previous, _job.Options.Abilities, out _)) return false;
+                previous = row;
+                rows.Add(row);
+            } while (_simulation.StudioPus == before);
+            return (WorldPosition().X - startX) * side < distance;
+        }
+        try
+        {
+            if (player.onGround)
+            {
+                if (previous.Down(Buttons.Jump) && !Tick(1)) return Array.Empty<FrameInput>();
+                for (int i = 0; i < 3; i++)
+                    if (!Tick(1, Buttons.Jump)) return Array.Empty<FrameInput>();
+                if (player.onGround || !Tick(1, Buttons.Dash, -1)) return Array.Empty<FrameInput>();
+                for (int i = 0; i < 14 && player.momentum.x * side < 900; i++)
+                    if (!Tick(1, player.onGround ? Buttons.Jump : 0, -1)) return rows.ToArray();
+            }
+            while (rows.Count < limit && player.momentum.x * side >= 900)
+            {
+                int wait = 0;
+                while (player.dashActive || player.dashCooldown >= FrameTiming.NativePuSeconds - .00001f)
+                    if (++wait > 20 || !Tick(1, previous.Held & Buttons.Jump)) return rows.ToArray();
+                if (player.onGround || player.airDashesLeft == 0 || player.OnWall) break;
+                if (!Tick(0, Buttons.Dash, -1)) break;
+                for (int i = 0; i < 12 && !player.onGround; i++)
+                    if (!Tick(1)) return rows.ToArray();
+                if (!player.onGround || (int)DashBounce.GetValue(player) <= 0) break;
+
+                // Delay Jump to the last bounce PU. The cooldown ticks down
+                // while grounded, shortening the next climb and descent.
+                // Once horizontal speed alone hits the cap, ride out the
+                // protected ground frames instead of converting speed to Y.
+                bool coast = side * _simulation.Physics.PlayerBody().vx >= MomentumPolicy.HorizontalLimit - .1f;
+                while ((int)DashBounce.GetValue(player) > 2)
+                    if (!Tick(1)) return rows.ToArray();
+                if (coast) { Tick(1); break; }
+                if (!Tick(1, Buttons.Jump)) break;
+                if (player.onGround && (int)DashBounce.GetValue(player) > 0 && !Tick(1, Buttons.Jump)) break;
+                if (player.onGround || player.momentum.y <= 0) break;
+            }
+            return rows.ToArray();
+        }
+        finally
+        {
+            _simulation.RestoreStudioState(snapshot);
+            _historyValid = valid;
+            _resources = priorResources;
+        }
+    }
 
     public FrameInput[][] WallclipInputs(int framesRemaining)
     {
@@ -495,6 +620,8 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
             _simulation.StudioSample = (_, phase) => { if (_observing && phase == "after-pu") ObserveForbiddenZones(); };
         if ((_job.Options.DisabledUpgrades & (SearchUpgrades.Zippers | SearchUpgrades.RefillOrbs)) != 0)
             _simulation.Physics.StudioMessage = ObserveUpgradeContact;
+        if (_job.CourseObjectId != 0)
+            _simulation.BindStudioCourse(_job.CourseObjectId, Array.Find(_job.Options.Checkpoints, p => p.Gate != null)?.Gate.Course);
         _root=_simulation.CaptureStudioState();
         _rootPrevious=prefix.Inputs.Count==0 ? prefix.Previous : prefix.Inputs.Last();
         _rootBranch=new Branch {Owner=this,Snapshot=_root};
@@ -557,9 +684,14 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         // Working state is owned by this simulator. Archive nodes explicitly
         // Copy() it, retaining their detached motion and immutable history.
         if(State==null)State=new SearchState();
+        State.MenuOpen = _job.Options.TryPauslifts && p.pauseMenu.menuOpen;
+        if (_job.CourseObjectId != 0)
+            State.Course = _simulation.StudioCourseFinished ? CourseSignal.Finished :
+                _simulation.StudioCourseTracking ? CourseSignal.Tracking : CourseSignal.Inactive;
         State.Previous=previous;State.Phase=_simulation.StudioPhase;State.Time=_simulation.StudioNativeTime;State.Pus=_simulation.StudioPus;
         State.Scale=UnityEngine.Time.timeScale;State.BackendState=_history;State.WallJumps=p.wallJumpsLeft;
         State.BoxKey=_simulation.Physics.StudioBoxKey();
+        State.HorizontalTarget=HorizontalTarget();
         var motion=State.Player;
         motion.Position=new MotionVector(body.px-origin.x,body.py-origin.y);motion.Velocity=new MotionVector(body.vx,body.vy);
         motion.Momentum=new MotionVector(p.momentum.x,p.momentum.y);motion.Grounded=p.onGround;motion.Dashing=p.dashActive;
@@ -679,7 +811,11 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
         if(abilities!=_job.Options.Abilities) throw new InvalidOperationException("A worker's ability policy cannot change during a job.");
         if(!Resources().Alive) return false;
         var actions=input.Held|input.Press;
-        if((actions&(Buttons.Menu|Buttons.Reset))!=0 || ((abilities&SearchAbilities.Jump)==0 && (actions&(Buttons.Jump|Buttons.Jump2))!=0) ||
+        bool menu = input.Pressed(Buttons.Menu,previous);
+        if ((actions & Buttons.Menu) != 0 && (!_job.Options.TryPauslifts || VmanScript.isCurrentlyVman ||
+            (menu && !_simulation.Player.pauseMenu.menuOpen && (!_simulation.Player.dashActive || UnityEngine.Time.timeScale <= 0))))
+        { unsupported="A pauslift needs a live dash after freeze, outside VMAN."; return false; }
+        if((actions&Buttons.Reset)!=0 || ((abilities&SearchAbilities.Jump)==0 && (actions&(Buttons.Jump|Buttons.Jump2))!=0) ||
             ((abilities&SearchAbilities.Dash)==0 && (actions&(Buttons.Dash|Buttons.Dash2))!=0))
         { unsupported="Input is outside this search's allowed actions."; return false; }
         try
@@ -693,7 +829,10 @@ internal sealed class EngineSearchSimulation : IBranchSearchSimulation, IWallcli
                 unsupported = ForbiddenZone.BlockedBy(_job.Options.ForbiddenZones, _zonePosition, _zonePosition);
                 if (unsupported != null) return false;
             }
+            bool wasOpen = menu && _simulation.Player.pauseMenu.menuOpen;
             _simulation.StepStudioFrame(EngineFixture.Input(input,previous)); ObserveResources();
+            if (menu && wasOpen == _simulation.Player.pauseMenu.menuOpen)
+            { unsupported="The in-game menu did not toggle."; return false; }
             if (restricted) ObserveForbiddenZones();
             if(_policyFailure!=null) { unsupported=_policyFailure; return false; }
             if(!Resources().Alive) return false;

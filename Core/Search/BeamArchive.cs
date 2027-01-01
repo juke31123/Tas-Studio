@@ -159,7 +159,7 @@ namespace Igtap.Tas.Core.Search
                 return choices[random.Next(choices.Length)].Node;
             }
             internal int CheckpointAt(MotionVector[] path,int frame)
-            {int progress=0;for(int i=0;i<=frame;i++)progress=_route.Advance(progress,path[i]);return progress;}
+            {int progress=0;for(int i=0;i<=frame;i++)progress=_route.Estimate(progress,path[i]);return progress;}
         }
     }
 }

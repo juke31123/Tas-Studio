@@ -12,6 +12,86 @@ internal static class CheckpointTests
         void Check(bool value,string reason){if(!value)throw new Exception(reason);count++;}
         void Reject(Action action,string reason){try{action();}catch{count++;return;}throw new Exception(reason);}
         CrossingChecks(Check);
+        var liftOptions = new SearchOptions { GoalSet = true };
+        Check(!liftOptions.TryPauslifts && !Newtonsoft.Json.JsonConvert.SerializeObject(liftOptions).Contains("TryPauslifts"),
+            "Existing searches keep their serialized settings until the user opts in.");
+        liftOptions.TryPauslifts = true;
+        liftOptions.GlitchPolicy = SearchOptions.WallclipPolicy;
+        foreach (string mode in new[] { "beam", "wave" })
+        {
+            liftOptions.Mode = mode;
+            var restored = Newtonsoft.Json.JsonConvert.DeserializeObject<SearchOptions>(Newtonsoft.Json.JsonConvert.SerializeObject(liftOptions));
+            restored.Validate(0);
+            Check(restored.TryPauslifts && restored.Copy().TryWallclips, "Both techniques survive the " + mode + " settings round trip.");
+        }
+        liftOptions.GlitchPolicy = "none";
+        liftOptions.Mode = "chain";
+        Reject(() => liftOptions.Validate(0), "Exhaustive chains cannot request pauslifts.");
+        liftOptions.Mode = "beam";
+        liftOptions.Abilities = SearchAbilities.Jump;
+        Reject(() => liftOptions.Validate(0), "Pauslifts require Dash.");
+        liftOptions.Abilities = SearchAbilities.Dash;
+        liftOptions.Validate(0);
+        var staticLift = SearchTests.FlatJob();
+        staticLift.Options = liftOptions;
+        Reject(() => staticLift.Validate(), "Static search cannot execute menu timing.");
+        var menu = new FrameInput { Held = Buttons.Menu };
+        var tap = new FrameInput { ExactEdges = true, Press = Buttons.Menu, Release = Buttons.Menu };
+        Check(!PausliftPolicy.Balanced(new[] { menu, menu }, default), "Holding Menu is a single press.");
+        Check(PausliftPolicy.Balanced(new[] { menu, menu, default, menu }, default), "Allow an ordinary pause and resume.");
+        Check(PausliftPolicy.Balanced(new[] { menu, default, tap, tap }, menu), "Respect held inputs at the start and explicit tap edges.");
+        Check(!PausliftPolicy.Balanced(new[] { tap }, default), "Reject a missing resume even with explicit edges.");
+        var liftRoute = new CheckpointRoute(liftOptions);
+        var pausedAtFinish = new SearchState { MenuOpen = true };
+        Check(liftRoute.AdvanceState(0, pausedAtFinish.Copy()) == 0, "A paused arrival requires a resume.");
+        pausedAtFinish.Checkpoint = 1;
+        Check(!liftRoute.Finished(pausedAtFinish), "A search cannot finish with the game menu open.");
+        pausedAtFinish.MenuOpen = false;
+        Check(liftRoute.Finished(pausedAtFinish), "An arrival can finish on the frame that closes the menu.");
+        var level = new LevelPair { ComponentId = 123,
+            Start = LevelPair.Point(4, false, 10, 0, 3, 10),
+            Finish = LevelPair.Point(4, true, 30, 0, 9, 2) };
+        var via = new SearchCheckpoint { X = 16, Radius = 1 };
+        var linked = LevelPair.Select(new[] { via }, level);
+        linked.Insert(LevelPair.InsertIndex(linked), new SearchCheckpoint { X=20, Radius=1 });
+        var points = linked.ToArray();
+        Check(points.Length == 4 && points[1].X == 16 && points[2].X == 20 && points[3].Gate.Finish,
+            "Linking keeps intermediate points and inserts before the exit.");
+        Check(LevelPair.Select(points, null).Count == 2 && LevelPair.Select(points, level).Count == 4,
+            "Changing or unlinking levels keeps the intermediate route.");
+        var levelOptions = new SearchOptions { Checkpoints = points };
+        var gateRoute = new CheckpointRoute(levelOptions);
+        Check(gateRoute.Advance(0, new MotionVector(10,0)) == 0, "Proximity alone cannot start the timer.");
+        Check(gateRoute.Advance(0, new MotionVector(14,0), CourseSignal.Tracking) == 1, "An already active level counts at the search start.");
+        Check(gateRoute.Advance(1, new MotionVector(30,0), CourseSignal.Finished) == 1, "The finish cannot skip a via.");
+        Check(gateRoute.Advance(2, new MotionVector(20,0), CourseSignal.Inactive) == 0, "A reset loses the previous attempt's progress.");
+        Check(gateRoute.Advance(3, new MotionVector(30,0), CourseSignal.Tracking) == 3, "The finish requires the game's success event.");
+        Check(gateRoute.Advance(3, new MotionVector(39,4), CourseSignal.Finished) == 4, "A real contact counts outside the trigger center.");
+        var live = new VerificationDiagnostics(0, 3, null);
+        live.Observe(gateRoute, 0, new MotionVector(10,0), true, CourseSignal.Tracking);
+        live.Observe(gateRoute, 1, new MotionVector(16,0), true, CourseSignal.Tracking);
+        live.Observe(gateRoute, 2, new MotionVector(20,0), true, CourseSignal.Tracking);
+        live.Observe(gateRoute, 3, new MotionVector(30,0), false, CourseSignal.Finished);
+        Check(live.CheckpointsReached == 3 && live.DeathFrame.HasValue, "Dying on the exit cannot verify a run.");
+        var mismatch = levelOptions.Copy();
+        mismatch.Checkpoints[3].Gate.Course = 5;
+        Reject(() => LevelPair.ValidateRoute(mismatch.Checkpoints), "Never link a different level's finish.");
+        Reject(() => LevelPair.ValidateRoute(new[] { level.Start, via }), "Reject missing exits.");
+        Reject(() => LevelPair.ValidateRoute(new[] { level.Start, level.Start, level.Finish }), "Reject extra level triggers.");
+        Reject(() => LevelPair.Resolve(points, Array.Empty<LevelPair>()), "Reject a layout if a level disappeared.");
+        var layoutFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".tasmap");
+        try
+        {
+            SearchFiles.Write(layoutFile, CheckpointLayout.Capture("area", levelOptions));
+            level.ComponentId = 456;
+            var reopened = CheckpointLayout.Read(layoutFile).Apply("area", new SearchOptions());
+            Check(LevelPair.Resolve(reopened.Checkpoints, new[] {level}).ComponentId == 456 &&
+                reopened.GoalX == 30 && reopened.Checkpoints[0].Gate.HalfHeight == 10,
+                "Layouts rebind to current scene instances without storing transient IDs.");
+            reopened.Checkpoints[0].X += 1;
+            Reject(() => LevelPair.Resolve(reopened.Checkpoints, new[] {level}), "Reject a moved or stale gate.");
+        }
+        finally { if (File.Exists(layoutFile)) File.Delete(layoutFile); }
         var job=SearchTests.FlatJob();
         job.Options.Checkpoints=new[]{new SearchCheckpoint{X=5,Y=1,Radius=1},new SearchCheckpoint{X=-3,Y=1,Radius=1},new SearchCheckpoint{X=10,Y=1,Radius=1}};
         var route=new CheckpointRoute(job.Options);

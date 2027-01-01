@@ -18,8 +18,9 @@ namespace Igtap.Tas.Core.Search
             for (int i = 0; i < route.Count; i++)
             {
                 var point = route[i];
-                left = Math.Min(left, point.X - point.Radius); right = Math.Max(right, point.X + point.Radius);
-                bottom = Math.Min(bottom, point.Y - point.Radius); top = Math.Max(top, point.Y + point.Radius);
+                float rx = point.Gate?.HalfWidth ?? point.Radius, ry = point.Gate?.HalfHeight ?? point.Radius;
+                left = Math.Min(left, point.X - rx); right = Math.Max(right, point.X + rx);
+                bottom = Math.Min(bottom, point.Y - ry); top = Math.Max(top, point.Y + ry);
             }
             double margin = Math.Max(192, Math.Max(right - left, top - bottom) * .2);
             _left = left - margin; _bottom = bottom - margin;
@@ -97,13 +98,14 @@ namespace Igtap.Tas.Core.Search
             Array.Fill(distance, -1);
             var queue = new int[distance.Length];
             int first = 0, end = 0;
-            double radius = point.Radius + _cell * .71;
-            for (int y = Math.Max(0, Y(point.Y - radius)); y <= Math.Min(_height - 1, Y(point.Y + radius)); y++)
-                for (int x = Math.Max(0, X(point.X - radius)); x <= Math.Min(_width - 1, X(point.X + radius)); x++)
+            double rx = (point.Gate?.HalfWidth ?? point.Radius) + _cell * .71;
+            double ry = (point.Gate?.HalfHeight ?? point.Radius) + _cell * .71;
+            for (int y = Math.Max(0, Y(point.Y - ry)); y <= Math.Min(_height - 1, Y(point.Y + ry)); y++)
+                for (int x = Math.Max(0, X(point.X - rx)); x <= Math.Min(_width - 1, X(point.X + rx)); x++)
                 {
                     int at = y * _width + x;
                     double dx = _left + (x + .5) * _cell - point.X, dy = _bottom + (y + .5) * _cell - point.Y;
-                    if (_solid[at] || dx * dx + dy * dy > radius * radius) continue;
+                    if (_solid[at] || (point.Gate == null ? dx*dx + dy*dy > rx*rx : Math.Abs(dx) > rx || Math.Abs(dy) > ry)) continue;
                     distance[at] = 0; queue[end++] = at;
                 }
             for (; first < end; first++)

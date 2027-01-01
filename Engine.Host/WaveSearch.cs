@@ -19,24 +19,31 @@ internal static class WaveSearch
         var options = job.Options;
         var route=new CheckpointRoute(options);var last=route[route.Count-1];
         var guide = job.Guide ?? GeometryGuide.Create(job, route);
+        var budget = AdaptiveFrameBudget.Create(job, route, guide);
         var forced=options.Checkpoints.Length==0?null:new OfflineSolver.ForcedPath();
-        if(forced!=null)foreach(var checkpoint in options.Checkpoints)forced.Via.Add(new OfflineSolver.Box(new WorldPos(checkpoint.X-checkpoint.Radius,checkpoint.Y-checkpoint.Radius),new WorldPos(checkpoint.X+checkpoint.Radius,checkpoint.Y+checkpoint.Radius)));
+        if (forced != null) foreach (var checkpoint in options.Checkpoints)
+        {
+            float rx = checkpoint.Gate?.HalfWidth ?? checkpoint.Radius, ry = checkpoint.Gate?.HalfHeight ?? checkpoint.Radius;
+            forced.Via.Add(new OfflineSolver.Box(new WorldPos(checkpoint.X-rx, checkpoint.Y-ry), new WorldPos(checkpoint.X+rx, checkpoint.Y+ry)));
+        }
         long pus = 0, unsupported = 0,lookaheadFrames=0;
         long boxFrames = 0;
         int boxSeedsClaimed = 0;
         bool Stop() => cancel() || (job.WallclipTime?.Expired() ?? watch.Elapsed.TotalSeconds >= options.Seconds);
         bool Allowed(InputTick i) => float.IsFinite(i.x) && float.IsFinite(i.y) && Math.Abs(i.x) <= 1 && Math.Abs(i.y) <= 1 &&
             (!i.held || (options.Abilities & SearchAbilities.Jump) != 0) && (!i.dash || (options.Abilities & SearchAbilities.Dash) != 0) &&
-            !i.reset && i.pause == 0 && i.pauseTick == 0 && i.pauseFrame == 0 && i.dashJump == 0 && i.springDash == 0 &&
+            (!i.studioMenu || options.TryPauslifts) && !i.reset && i.pause == 0 && i.pauseTick == 0 && i.pauseFrame == 0 && i.dashJump == 0 && i.springDash == 0 &&
             !i.lockX.HasValue && !i.lockY.HasValue && !i.turnX.HasValue && !i.turnY.HasValue;
+        InputTick Tick(FrameInput i) => new InputTick { x = i.X, y = i.Y, held = i.Down(Buttons.Jump),
+            dash = i.Down(Buttons.Dash), studioMenu = i.Down(Buttons.Menu) };
         var seeds = new List<List<InputTick>>();
         void AddSeed(FrameInput[] seed)
         {
-            if (seed.Length == 0 || seed.Any(i => (i.Held & ~(Buttons.Jump | Buttons.Dash)) != 0)) return;
-            var ticks = seed.Select(i => new InputTick { x = i.X, y = i.Y, held = i.Down(Buttons.Jump), dash = i.Down(Buttons.Dash) }).ToList();
+            if (seed.Length == 0 || seed.Any(i => (i.Held & ~(Buttons.Jump | Buttons.Dash | Buttons.Menu)) != 0)) return;
+            var ticks = seed.Select(Tick).ToList();
             if (ticks.All(Allowed)) seeds.Add(ticks);
         }
-        AddSeed(job.SeedInputs.Take(options.FrameLimit).ToArray());
+        AddSeed(job.SeedInputs.Take(budget?.Limit ?? options.FrameLimit).ToArray());
         if (job.CrossingSeeds != null)
             foreach (var shortcut in job.CrossingSeeds) AddSeed(shortcut);
         string caps = "NONE";
@@ -46,13 +53,18 @@ internal static class WaveSearch
         solver = new OfflineSolver(() =>
         {
             var adapter = (EngineSearchSimulation)factory(job); var sim = adapter.Native;
+            if (budget != null)
+            {
+                sim.StudioFrameLimit = () => budget.Limit;
+                sim.StudioDiversify = () => budget.Stalled;
+            }
             // Generate once, using this worker's own start snapshot. Wave
             // evaluates the resulting ordinary inputs and can mutate them.
             if (sim.Physics.StudioBoxBodies.Length != 0 && adapter.State.Player.Grounded &&
                 (options.Abilities & SearchAbilities.Jump) != 0 &&
                 Interlocked.CompareExchange(ref boxSeedsClaimed, 1, 0) == 0)
             {
-                var target = route.Next(route.Advance(0, adapter.State.Player.Position));
+                var target = route.Next(route.AdvanceState(0, adapter.State));
                 if (adapter.TryBox(target.X, out var box))
                 {
                     var root = adapter.CaptureBranch();
@@ -63,7 +75,7 @@ internal static class WaveSearch
                         var plan = new BoxApproach(adapter, box, adapter.State.Pus, i);
                         var rows = new List<InputTick>();
                         int before = sim.StudioPus;
-                        for (int frame = 0; frame < Math.Min(options.FrameLimit, job.Fps * 2) && !Stop(); frame++)
+                        for (int frame = 0; frame < Math.Min(budget?.Limit ?? options.FrameLimit, job.Fps * 2) && !Stop(); frame++)
                         {
                             var input = plan.Input(adapter.State, target.X);
                             if (!adapter.Step(input, options.Abilities, out _)) break;
@@ -78,7 +90,8 @@ internal static class WaveSearch
             }
             FrameInput lastFrame=job.Start.Previous;
             string blockedBy = null;
-            if(forced!=null)sim.ConfigureStudioCheckpoints(Array.ConvertAll(options.Checkpoints,p=>new[]{p.X,p.Y,p.Radius}));
+            if(forced!=null)sim.ConfigureStudioCheckpoints(Array.ConvertAll(options.Checkpoints,p=>
+                new[]{p.X,p.Y,p.Radius,p.Gate == null ? 0f : p.Gate.Finish ? 2f : 1f}));
             sim.ConfigureStudioOfflineSearch(input =>
             {
                 int before = sim.StudioPus;
@@ -90,22 +103,38 @@ internal static class WaveSearch
                 Interlocked.Add(ref pus, sim.StudioPus - before);
                 if (!ok && reason != null) Interlocked.Increment(ref unsupported);
                 return ok;
-            }, ()=>Stop() || solver.StudioStopped, options.FrameLimit, last.X, last.Y,last.Radius,job.Objective?.HasLookahead==true?Rank:null);
-            if (options.TryWallclips)
-                sim.ConfigureStudioWallclips(remaining => adapter.WallclipInputs(remaining)
-                    .Select(rows => rows.Select(i => new InputTick { x = i.X, y = i.Y, held = i.Down(Buttons.Jump) }).ToList()).ToArray());
-            if (guide != null)
+            }, ()=>Stop() || solver.StudioStopped, options.FrameLimit, last.X, last.Y,last.Radius,job.Objective?.HasRanking==true?Rank:null);
+            bool launches = MomentumPolicy.CanTryLaunch(options);
+            Func<bool> stopTechniques = Stop;
+            if (options.TryWallclips || options.TryPauslifts || launches)
+                sim.ConfigureStudioTechniques(remaining => {
+                    var boosts = launches ? adapter.MomentumInputs(remaining, route.Next(sim.StudioCheckpoint),
+                        remaining == options.FrameLimit, stopTechniques) : Array.Empty<FrameInput[]>();
+                    var lifts = options.TryPauslifts ? adapter.PausliftInputs(remaining, stopTechniques) : Array.Empty<FrameInput[]>();
+                    var clips = options.TryWallclips ? adapter.WallclipInputs(remaining) : Array.Empty<FrameInput[]>();
+                    if (boosts.Length + lifts.Length + clips.Length == 0) return Array.Empty<List<InputTick>>();
+                    return lifts.Concat(clips).Concat(boosts).Select(rows => rows.Select(Tick).ToList()).ToArray();
+                });
+            double Carry(MotionVector point, SearchCheckpoint target)
+            {
+                var b = sim.Physics.PlayerBody(); var m = sim.Player.momentum;
+                return MomentumPolicy.Credit(point, new MotionVector(b.vx,b.vy), new MotionVector(m.x,m.y), target, adapter.HorizontalTarget());
+            }
+            if (guide != null || options.MaintainMomentum)
                 sim.StudioGuideDistance = progress => {
                     var position = sim.PlayerWorld;
                     var point = new MotionVector(position.x, position.y);
                     double direct = route.DistanceToNext(progress, point);
-                    return (float)(direct + guide.ExtraDistance(point, progress, direct));
+                    double credit = options.MaintainMomentum && progress < route.Count ? Carry(point, route.Next(progress)) : 0;
+                    return (float)(direct + (guide?.ExtraDistance(point, progress, direct) ?? 0) - credit);
                 };
-            if (job.Routes != null)
+            if (job.Routes != null || budget != null)
                 sim.StudioSearchTrail = (inputs, length, progress, position, time, finished) => {
                     job.WallclipTime?.Reached(progress);
                     var point = new MotionVector(position.x, position.y);
                     double distance = route.DistanceToNext(progress, point);
+                    if (!finished && blockedBy == null) budget?.Observe(length, progress, distance);
+                    if (job.Routes == null) return;
                     double rank = finished ? time * job.Fps : length;
                     if (!job.Routes.MayKeep(progress, distance, length, rank)) return;
                     var p = sim.Player;
@@ -117,16 +146,19 @@ internal static class WaveSearch
                 };
             float Rank(int arrival)
             {
-                var snapshot=sim.CaptureStudioState();var previous=lastFrame;
                 MotionVector Position(){var body=sim.Physics.PlayerBody();var shift=sim.WorldOriginInScene;return new MotionVector(body.px-shift.x,body.py-shift.y);}
+                var b=sim.Physics.PlayerBody(); var m=sim.Player.momentum;
+                double bonus=job.Objective.CarryTieBreak(Position(),new MotionVector(b.vx,b.vy),new MotionVector(m.x,m.y),adapter.HorizontalTarget());
+                if (!job.Objective.HasLookahead) return (float)((arrival-bonus)/job.Fps);
+                var snapshot=sim.CaptureStudioState();var previous=lastFrame;
                 void Restore(){sim.RestoreStudioState(snapshot);previous=lastFrame;}
                 bool Advance(FrameInput input){bool ok=adapter.StepNative(input,previous,options.Abilities,out _);previous=input;return ok;}
-                var price=job.Objective.Evaluate(arrival,Position(),lastFrame,Position,()=>sim.StudioPus,Advance,Restore);
+                var price=job.Objective.Evaluate(arrival,Position(),lastFrame,Position,()=>sim.StudioPus,Advance,Restore,bonus);
                 Interlocked.Add(ref lookaheadFrames,price.Frames);Interlocked.Add(ref pus,price.Pus);Interlocked.Add(ref unsupported,price.Unsupported);
                 return (float)(price.Score/job.Fps);
             }
             return sim;
-        }, caps, seeds, path:forced,guide: guide == null ? 0 : 1, rng: options.Seed) { NoResets = true,
+        }, caps, seeds, path:forced,guide: guide == null && !options.MaintainMomentum ? 0 : 1, rng: options.Seed) { NoResets = true,
             StateBudget = 64L * 1024 * 1024, ArchiveBudget = 64L * 1024 * 1024,
             Accept = inputs => inputs.Count <= options.FrameLimit && inputs.All(Allowed) };
         var result = new SearchResult { JobId = job.Id, MovieHash = job.MovieHash, Simulator = job.Simulator, Algorithm = "wave",
@@ -134,15 +166,20 @@ internal static class WaveSearch
         void Publish(bool done)
         {
             List<InputTick> best;
-            lock (solver.Shared){best = solver.Shared.Inputs?.ToList();result.BestScore=best==null?double.MaxValue:job.Objective?.HasLookahead==true?solver.Shared.Time*job.Fps:best.Count;}
+            lock (solver.Shared){best = solver.Shared.Inputs?.ToList();result.BestScore=best==null?double.MaxValue:job.Objective?.HasRanking==true?solver.Shared.Time*job.Fps:best.Count;}
             result.Inputs = best == null ? Array.Empty<FrameInput>() : Frames(best, job.Start.Previous);
             result.BestFrames = best?.Count ?? -1; result.Depth = result.BestFrames < 0 ? 0 : result.BestFrames;
+            if (best != null) budget?.Found(best.Count);
+            budget?.Report(result);
             result.Evaluated = Interlocked.Read(ref solver.Runs); result.SimulatedFrames = Interlocked.Read(ref solver.Ticks)+Interlocked.Read(ref lookaheadFrames)+Interlocked.Read(ref boxFrames);
             result.LookaheadSimulatedFrames=Interlocked.Read(ref lookaheadFrames);
             result.Pus = Interlocked.Read(ref pus); result.Unsupported = Interlocked.Read(ref unsupported); result.Reached = Interlocked.Read(ref solver.Finishes);
             result.ArchiveCells = solver.StudioArchiveCells; result.Splices = Interlocked.Read(ref solver.Splices);
             result.PlateauDrifts = Interlocked.Read(ref solver.Drifts); result.StateHits = Interlocked.Read(ref solver.StateHits); result.StateReplays = Interlocked.Read(ref solver.StateReplays);
+            result.WaveTiesBehind = Interlocked.Read(ref solver.Behind);
+            result.WaveShifts = Interlocked.Read(ref solver.StudioShifts);
             result.WallclipTrials = Interlocked.Read(ref solver.StudioWallclipTrials);
+            result.PausliftTrials = Interlocked.Read(ref job.PausliftTrials);
             result.WallclipExtraSeconds = job.WallclipTime?.AddedSeconds ?? 0;
             result.CheckpointCount=route.Count;result.CheckpointsReached=forced==null?(result.Inputs.Length>0?1:0):solver.MostWaypoints;
             result.Seconds = watch.Elapsed.TotalSeconds; result.Finished = done; progress?.Invoke(result.Copy());
@@ -163,7 +200,7 @@ internal static class WaveSearch
             result.Message = "Upstream exploration, mutations, plateau walking and splicing. Macro-tick technique offsets are excluded; input rows use this TAS's FPS. Best found, not a global optimum. Native verification required.";
             if (!cancel() && result.Inputs.Length > 0)
             {
-                var sim = new RouteSearchSimulation(factory(job),route);var root=job.Start.Copy();root.Checkpoint=route.Advance(0,sim.State.Player.Position);sim.Restore(root); var path = new List<MotionVector> { sim.State.Player.Position };
+                var sim = new RouteSearchSimulation(factory(job),route);var root=job.Start.Copy();root.Checkpoint=route.AdvanceState(0,sim.State);sim.Restore(root); var path = new List<MotionVector> { sim.State.Player.Position };
                 foreach (var input in result.Inputs)
                 { if (!sim.Step(input, options.Abilities, out var reason)) throw new InvalidOperationException("Wave search result failed its frame replay: " + reason); path.Add(sim.State.Player.Position); }
                 result.Path = path.ToArray();result.NearestDistance=route.Remaining(sim.State);result.CheckpointsReached=sim.State.Checkpoint;

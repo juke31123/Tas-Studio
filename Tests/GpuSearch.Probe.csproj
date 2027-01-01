@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <Import Project="../Engine.Host/Gpu/BeamGpu.targets" />
+  <ItemGroup>
+    <Compile Include="GpuSearchProbe.cs;../Core/**/*.cs;../Engine.Host/Gpu/BeamTerrain.cs;../Engine.Host/Gpu/BeamGpuAssist.cs" />
+    <Reference Include="Newtonsoft.Json"><HintPath>$(ManagedDir)/Newtonsoft.Json.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

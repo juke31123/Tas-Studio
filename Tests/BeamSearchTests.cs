@@ -91,14 +91,121 @@ internal static class BeamSearchTests
             State.BackendState = new Mark(_frame, _stage); return true;
         }
     }
+    private sealed class DelayedScreen : IBeamGpuScreen
+    {
+        private readonly Counts _counts;
+        public int Active, Batches, Overlap;
+        public string Status => "GPU Search test";
+        public DelayedScreen(Counts counts) { _counts = counts; }
+        public System.Collections.Generic.IReadOnlyList<BeamGpuProposal> Screen(SearchJob job,
+            System.Collections.Generic.IReadOnlyList<BeamGpuAnchor> starts, int seed, out int rollouts)
+        {
+            if (Interlocked.Increment(ref Active) != 1) throw new Exception("Concurrent access to one GPU queue.");
+            try
+            {
+                if (Interlocked.Increment(ref Batches) == 1)
+                {
+                    long before = Interlocked.Read(ref _counts.Steps);
+                    if (SpinWait.SpinUntil(() => Interlocked.Read(ref _counts.Steps) > before, 600)) Overlap++;
+                }
+                rollouts = job.Options.GpuBatchSize * 3;
+                return new[] { new BeamGpuProposal(starts.Count - 1, new[] { new FrameInput { X = 1 } }) };
+            }
+            finally { Interlocked.Decrement(ref Active); }
+        }
+    }
+
     private static SearchJob Job(int horizon = 20) => new SearchJob { Fps = 280, HalfWidth = 1, HalfHeight = 1,
         Start = new SearchState { Player = new PlayerMotion() }, Options = new SearchOptions {
             GoalSet = true, GoalX = 4, GoalY = 0, GoalRadius = 1, Horizon = horizon, Workers = 2, Seconds = 2,
             Abilities = SearchAbilities.None, BeamWidth = 8, ChunkFrames = 6 } };
+    private static void CheckMomentum(Action<bool,string> Check)
+    {
+        var carry = Newtonsoft.Json.JsonConvert.DeserializeObject<SearchOptions>("{}");
+        Check(carry.MaintainMomentum && MomentumPolicy.CanTryBounces(carry), "Older jobs should enable momentum by default.");
+        carry.MaintainMomentum = false;
+        Check(!carry.Copy().MaintainMomentum && !MomentumPolicy.CanTryBounces(carry) &&
+            !Newtonsoft.Json.JsonConvert.DeserializeObject<SearchOptions>(Newtonsoft.Json.JsonConvert.SerializeObject(carry)).MaintainMomentum,
+            "An explicit opt-out must survive worker export and copies.");
+        carry.MaintainMomentum = true;
+        carry.DisabledUpgrades = SearchUpgrades.OmniDash;
+        Check(!MomentumPolicy.CanTryBounces(carry), "Omni dash restriction must suppress bounce trials.");
+        var tuning = new MovementParameters { RunSpeed=46, DashSpeed=167, MomentumDecay=1.11f, FlatMomentumDecay=4 };
+        float Speed(bool dash, bool omni) => MomentumPolicy.HorizontalTarget(carry, tuning, dash, omni);
+        Check(MomentumPolicy.CanTryLaunch(carry) && Math.Abs(Speed(true,true)-2546.02f)<.001f,
+            "An Omni restriction must still allow ordinary forward supers.");
+        carry.DisabledUpgrades = SearchUpgrades.None;
+        Check(Speed(false,false)==460 && Speed(true,true)==5000 && Math.Abs(Speed(true,false)-2546.02f)<.001f,
+            "Flat speed targets follow live ability unlocks.");
+        carry.Abilities = SearchAbilities.Dash;
+        Check(Speed(true,true)==1670 && !MomentumPolicy.CanTryLaunch(carry), "Jump disabled leaves only a dash.");
+        carry.Abilities = SearchAbilities.Jump;
+        Check(Speed(true,true)==460 && !MomentumPolicy.CanTryLaunch(carry), "Dash disabled leaves running.");
+        var copy = new SearchState { HorizontalTarget=2546.02f }.Copy();
+        Check(copy.HorizontalTarget==2546.02f && !Newtonsoft.Json.JsonConvert.SerializeObject(copy).Contains("HorizontalTarget"),
+            "The live reference follows branches but is not persisted in jobs.");
+        foreach (var allowed in new[] { SearchAbilities.Dash, SearchAbilities.Jump })
+        { carry.Abilities = allowed; Check(!MomentumPolicy.CanTryBounces(carry), "A bounce requires both jump and dash."); }
+        var target = new SearchCheckpoint { X = 1000, Radius = 10 };
+        var moving = new MotionVector(2400, 0);
+        var away = new MotionVector(-2400, 0);
+        double Credit(MotionVector v, MotionVector m) => MomentumPolicy.Credit(default, v, m, target);
+        Check(Credit(moving, moving) > Credit(moving, new MotionVector(600,0)) && Credit(moving,default) == 0,
+            "Reward carried momentum over a transient velocity spike.");
+        Check(Credit(default,moving)==0 && Credit(away,moving)==0 && Credit(moving,away)==0 &&
+            MomentumPolicy.Credit(new MotionVector(995,0),moving,moving,target)==0, "No bonus for blocked, reversed or finished motion.");
+        double SpeedCredit(MotionVector v, float speed) => MomentumPolicy.Credit(default,v,default,target,speed);
+        Check(SpeedCredit(moving,2546.02f)>SpeedCredit(moving,5000) && SpeedCredit(moving,5000)>0 &&
+            SpeedCredit(away,460)==0 && SpeedCredit(default,460)==0, "Useful horizontal speed is relative to available upgrades.");
+        Check(SpeedCredit(new MotionVector(5100,0),5000)>SpeedCredit(new MotionVector(5000,0),5000),
+            "A reference must not clip real boosts from the environment.");
+        var objective = new CheckpointSearchObjective { MaintainMomentum = true, Next = target };
+        var carrySim = new BoxTarget();
+        carrySim.State.Player.Momentum = carrySim.State.Player.Velocity = moving;
+        var ranked = objective.Evaluate(carrySim, 100, SearchAbilities.None);
+        Check(ranked.Score < 100 && ranked.Score > 99 && ranked.Frames == 0, "Intermediate momentum breaks ties without changing whole-frame order or adding simulation.");
+        objective.Next = null;
+        Check(!objective.HasRanking && objective.Evaluate(carrySim, 100, SearchAbilities.None).Score == 100, "Final time must remain exact.");
+        foreach (int side in new[] {-1,1})
+        foreach (int fps in new[] {30, 144, 280})
+        {
+            var launch = MomentumPolicy.Super(fps, fps, side);
+            Check(launch.Length<=fps && launch[0].Held==Buttons.Dash && launch[^1].Held==Buttons.Jump &&
+                launch.All(row=>row.X==side && row.Y==0 && !row.ExactEdges),
+                "Grounded supers need no Omni input, in either direction.");
+            var trials = MomentumPolicy.Trials(fps, fps, side*2000, side*1500, 140, 1670);
+            Check(trials.Length == 2 && trials[0][0].X == 0 && trials[1][0].X == side &&
+                trials.All(t => t.Length <= fps && t[0].Y == -1 && t[0].Held == Buttons.Dash &&
+                    t[^1].Held == Buttons.Jump && t[^1].X == side && t.All(i => !i.ExactEdges)),
+                "Bidirectional momentum trials use normal button transitions at the movie FPS.");
+        }
+        Check(MomentumPolicy.Trials(144, 2, 2000, 1500, 175, 1670).Length == 0, "Skip incomplete bounce windows.");
+    }
+
     public static void Run()
     {
         int checks = 0;
         void Check(bool condition, string why) { if (!condition) throw new Exception(why); checks++; }
+        CheckMomentum(Check);
+        var gpuJob = Job(200);
+        gpuJob.Options.GoalX = 10000;
+        string beforeGpu = SearchFiles.Hash(gpuJob.Options);
+        gpuJob.Options.GpuBatchSize = 32768;
+        Check(SearchFiles.Hash(gpuJob.Options) == beforeGpu, "Unused GPU Search settings change legacy hashes.");
+        gpuJob.Options.GpuAssist = gpuJob.Options.GpuSearch = true;
+        Check(gpuJob.Options.Copy().GpuSearch && gpuJob.Options.Copy().GpuBatchSize == 32768, "Stage lost GPU Search settings.");
+        gpuJob.Options.GpuBatchSize = 20000;
+        bool badBatch = false;
+        try { gpuJob.Validate(); } catch (ArgumentException) { badBatch = true; }
+        Check(badBatch, "Non-power-of-two GPU Search batch rejected before dispatch.");
+        gpuJob.Options.GpuBatchSize = 16384;
+        var concurrent = new Counts();
+        var delayed = new DelayedScreen(concurrent);
+        var screened = new SectionSearch().Run(gpuJob, () => Volatile.Read(ref delayed.Batches) >= 5,
+            null, j => new Sim(j, concurrent, 3), delayed);
+        Check(delayed.Overlap == 1, "CPU expansion continues during GPU dispatch.");
+        Check(screened.GpuRollouts == 3L * 16384 * delayed.Batches && screened.GpuProposals > 0, "Count dispatched work and CPU checks separately.");
+        Check(delayed.Active == 0 && screened.Status == "Cancelled" && screened.BestFrames < 0, "No outstanding GPU access or unverified goal after cancellation.");
         var target = new BoxTarget();
         target.TryBox(-100, out var normal);
         var approach = new BoxApproach(target, normal, 200, 3);

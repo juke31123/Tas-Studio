@@ -93,7 +93,7 @@ namespace Igtap.Tas.Runtime
             if (Profiler.Error.Length > 0) throw new System.IO.IOException(Profiler.Error);
             Status = "Saved performance profile to " + (_profilePath ?? System.IO.Path.Combine(_profileDirectory, "latest-profile.json"));
         }
-        internal void ReportAudit(string result) { Status = result; }
+        internal void ReportStatus(string result) { Status = result; }
         public Movie Movie { get; private set; } = new Movie();
         public SessionMode Mode { get; private set; }
         public bool Active => _clock != null;

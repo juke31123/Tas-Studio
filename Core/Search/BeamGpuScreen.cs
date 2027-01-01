@@ -20,11 +20,13 @@ namespace Igtap.Tas.Core.Search
     {
         internal readonly int Anchor;
         internal readonly FrameInput[] Inputs;
+        internal readonly bool WallclipTrial;
 
-        internal BeamGpuProposal(int anchor, FrameInput[] inputs)
+        internal BeamGpuProposal(int anchor, FrameInput[] inputs, bool wallclipTrial = false)
         {
             Anchor = anchor;
             Inputs = inputs;
+            WallclipTrial = wallclipTrial;
         }
     }
 

@@ -13,6 +13,8 @@ namespace Igtap.Tas.Core.Search
         private sealed class Report
         {
             public bool Supported { get; set; }
+            public bool SearchSupported { get; set; }
+            public string SearchMessage { get; set; } = "";
             public string Message { get; set; } = "";
         }
 
@@ -22,6 +24,7 @@ namespace Igtap.Tas.Core.Search
 
         private Report Result => _check?.Status == TaskStatus.RanToCompletion ? _check.Result : null;
         internal bool Supported => Result?.Supported == true;
+        internal bool SearchSupported => Supported && Result.SearchSupported;
         internal bool Pending => _check != null && !_check.IsCompleted;
         internal string Status
         {
@@ -29,8 +32,9 @@ namespace Igtap.Tas.Core.Search
             {
                 var result = Result;
                 if (result != null)
-                    return result.Supported ? result.Message : "Unavailable. " + result.Message;
-                return _check == null ? "Waiting to check this PC." : "Checking this PC for a compatible OpenCL GPU.";
+                    return result.Supported ? result.Message + (result.SearchSupported || string.IsNullOrEmpty(result.SearchMessage)
+                        ? "" : " | " + result.SearchMessage) : "Unavailable. " + result.Message;
+                return _check == null ? "Waiting to check this PC." : "Checking Vulkan and OpenCL support.";
             }
         }
 

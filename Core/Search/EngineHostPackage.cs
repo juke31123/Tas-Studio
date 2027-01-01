@@ -12,6 +12,8 @@ namespace Igtap.Tas.Core.Search
     // a background task without accessing any live Unity objects.
     public sealed class EngineHostPackage
     {
+        // The build scripts use this same revision for the host, manifest and notices.
+        public const string ReferenceRevision = "72dad2dc1a42f1c55340e03164c532f327aaa09e";
         public sealed class PackageFile { public string Path = "", Sha256 = ""; }
         public sealed class PackageManifest
         {
@@ -48,7 +50,7 @@ namespace Igtap.Tas.Core.Search
             cancellation.ThrowIfCancellationRequested();
             var manifest = SearchFiles.Read<PackageManifest>(Path.Combine(_directory, "package.json"));
             if (manifest == null || manifest.Version != 1 || manifest.FrameAdapter != 1 ||
-                !IsHash(manifest.GameSha256) || manifest.ReferenceCommit != "134d96c6011dd729e75f86f95d6fc16382538aff" ||
+                !IsHash(manifest.GameSha256) || manifest.ReferenceCommit != ReferenceRevision ||
                 (!string.IsNullOrEmpty(manifest.RechargeOriginalSha256) && !IsHash(manifest.RechargeOriginalSha256)) ||
                 manifest.Files == null || manifest.Files.Length < 1 || manifest.Files.Length > 2000)
                 throw new InvalidDataException("Unsupported Path finder package. Install the complete current Tas Studio ZIP.");

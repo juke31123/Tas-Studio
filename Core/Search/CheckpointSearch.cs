@@ -15,7 +15,7 @@ namespace Igtap.Tas.Core.Search
             public FrameInput[] Inputs;
             public MotionVector[] Path;
             public RouteMarker[] Markers;
-            public double Rank, Lookahead;
+            public double Rank, Lookahead, Nearest;
             public string BlockedBy;
         }
 
@@ -23,6 +23,7 @@ namespace Igtap.Tas.Core.Search
             Func<SearchJob, ISearchSimulation> factory, SearchAlgorithm algorithm)
         {
             job.Validate();
+            job.PausliftTrials = 0;
             job.WallclipTime = null;
             job.CrossingSeeds = null;
             var route = new CheckpointRoute(job.Options);
@@ -73,6 +74,7 @@ namespace Igtap.Tas.Core.Search
                 result.Inputs = baseline.Inputs;
                 result.Path = baseline.Path;
                 result.BestFrames = baseline.Inputs.Length;
+                if (job.Options.UseAutomaticFrames) result.ActiveFrameLimit = result.BestFrames;
                 result.BestScore = baseline.Inputs.Length;
                 result.CheckpointsReached = route.Count;
                 result.NearestDistance = 0;
@@ -111,6 +113,7 @@ namespace Igtap.Tas.Core.Search
                 int stageExtra = 0;
                 bool reachedTarget = next.Count > 0;
                 result.StageWallclipExtraSeconds = 0;
+                result.EstimatedFrames = result.ActiveFrameLimit = 0;
                 GeometryGuide guide = null;
                 var objectiveRoute = new CheckpointRoute(new SearchOptions { Checkpoints = new[] { route[target] } });
 
@@ -129,6 +132,15 @@ namespace Igtap.Tas.Core.Search
                     if (stage == null) continue;
                     stage.WallclipTime = overtime;
                     stage.Guide = guide ??= GeometryGuide.Create(stage, objectiveRoute);
+                    int previousExpansions = result.FrameExpansions;
+                    void ShowBudget(SearchResult report, SearchResult source)
+                    {
+                        if (source == null || source.EstimatedFrames == 0) return;
+                        report.EstimatedFrames = parent.Inputs.Length + source.EstimatedFrames;
+                        report.ActiveFrameLimit = parent.Inputs.Length + source.ActiveFrameLimit;
+                        report.FrameExpansions = previousExpansions + source.FrameExpansions;
+                        report.Depth = Math.Max(result.Depth, parent.Inputs.Length + source.Depth);
+                    }
                     SearchResult latest = null, trial = null;
                     void Observe(SearchResult update)
                     {
@@ -141,6 +153,7 @@ namespace Igtap.Tas.Core.Search
                         report.CheckpointsReached = incumbent.State.Checkpoint; report.ActiveCheckpoint = target + 1;
                         report.CommittedFrames = incumbent.Inputs.Length; report.StageBestFrames = update.BestFrames;
                         report.Depth = parent.Inputs.Length + update.Depth; report.NearestDistance = update.NearestDistance;
+                        ShowBudget(report, update);
                         report.BestScore = update.BestScore; report.LookaheadDistance = update.LookaheadDistance;
                         report.Message = $"Checkpoint {target + 1} / {route.Count} · arrival {branch + 1} / {pending.Length}";
                         progress?.Invoke(report);
@@ -150,6 +163,7 @@ namespace Igtap.Tas.Core.Search
                     catch (AggregateException error) when (Stop() && error.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
                     { trial = latest; }
                     if (trial != null) Add(result, trial);
+                    ShowBudget(result, trial);
                     int extra = overtime?.AddedSeconds ?? 0;
                     stageExtra += extra;
                     result.WallclipExtraSeconds += extra;
@@ -191,6 +205,7 @@ namespace Igtap.Tas.Core.Search
                         void AddArrival(FrameInput[] inputs, double rank, double lookahead)
                         {
                             var end = Replay(simulation, route, parent, inputs, job.Options.Abilities, cancel, rank, null, true);
+                            if (end.State.MenuOpen) return;
                             end.Lookahead = lookahead;
                             var key = SearchRoutes.ArrivalKey.From(end.State);
                             previews.Offer(end.State.Checkpoint, route.DistanceToNext(end.State.Checkpoint, end.State.Player.Position),
@@ -217,7 +232,8 @@ namespace Igtap.Tas.Core.Search
                 progress?.Invoke(result.Copy());
             }
             bool success = route.Finished(incumbent.State);
-            result.Seconds = clock.Elapsed.TotalSeconds; result.Finished = true; result.Depth = incumbent.Inputs.Length;
+            result.Seconds = clock.Elapsed.TotalSeconds; result.Finished = true;
+            result.Depth = job.Options.UseAutomaticFrames ? Math.Max(result.Depth, incumbent.Inputs.Length) : incumbent.Inputs.Length;
             result.CheckpointsReached = incumbent.State.Checkpoint; result.CommittedFrames = incumbent.Inputs.Length;
             result.NearestDistance = route.Remaining(incumbent.State);
             result.Path = incumbent.Path;
@@ -226,6 +242,7 @@ namespace Igtap.Tas.Core.Search
                 result.ActiveCheckpoint = 0;
                 result.Status = incumbent.Inputs.Length == 0 ? "Already at goal" : "Checkpoint route found";
                 result.Inputs = incumbent.Inputs; result.BestFrames = incumbent.Inputs.Length;
+                if (job.Options.UseAutomaticFrames) result.ActiveFrameLimit = result.BestFrames;
                 result.Message = "Section complete. Verify the candidate in game before accepting.";
             }
             else
@@ -261,15 +278,16 @@ namespace Igtap.Tas.Core.Search
                     if (cancel()) break;
                     if (result.Inputs.Length > 0 && run.Inputs.SequenceEqual(result.Inputs)) continue;
                     var end = Replay(simulation, route, start, run.Inputs, job.Options.Abilities, cancel, run.Rank, run.BlockedBy, false, mark: true);
-                    var preview = Preview(route, end.Path, end.Inputs, end.BlockedBy);
+                    if (end.State.MenuOpen) continue;
+                    var preview = Preview(end);
                     preview.Markers = end.Markers;
                     previews.Add(preview);
                 }
             }
             SearchRoutePreview seed = null;
-            if (retained?.Inputs.Length > 0 && !retained.Inputs.SequenceEqual(result.Inputs))
+            if (retained?.Inputs.Length > 0 && !retained.State.MenuOpen && !retained.Inputs.SequenceEqual(result.Inputs))
             {
-                var previous = Preview(route, retained.Path, retained.Inputs, retained.BlockedBy);
+                var previous = Preview(retained);
                 previous.Markers = retained.Markers ?? Array.Empty<RouteMarker>();
                 if (preserveSeed) { previous.SelectedSeed = true; seed = previous; }
                 else if (!previews.Any(p => p.Inputs.SequenceEqual(retained.Inputs))) previews.Add(previous);
@@ -285,7 +303,7 @@ namespace Igtap.Tas.Core.Search
                     {
                         var other = previews[i];
                         if (other.Checkpoints != route.Count || other.Frames != result.BestFrames || other.BlockedBy != null) continue;
-                        if (route.Advance(route.Count-1, other.Path[other.Path.Length-1]) != route.Count) continue;
+                        if (route[route.Count-1].Gate == null && route.Advance(route.Count-1, other.Path[other.Path.Length-1]) != route.Count) continue;
                         var scan = RouteCrossings.Find(other.Path);
                         if (scan.Limited || scan.Count >= best.Count) continue;
                         previews[i] = SearchRoutes.Preview(result.Path, route.Count, 0, result.BestFrames, false, inputs: result.Inputs);
@@ -311,6 +329,7 @@ namespace Igtap.Tas.Core.Search
             stage.Start = parent.State.Copy(); stage.Start.Checkpoint = 0;
             stage.Options.SecondsPerCheckpoint = false; stage.Options.UseCheckpointLookahead = false; stage.Options.UseFrameTarget = false;
             stage.Options.Horizon = remaining; stage.Options.Seconds = seconds; stage.Options.Seed = seed;
+            stage.Options.SectionFramesLeft = remaining;
             if (stage.Options.Mode == "chain")
             {
                 var actions = InputChain.Parse(job.Options.Chain, job.Options.Abilities, job.Options.FrameLimit);
@@ -324,8 +343,9 @@ namespace Igtap.Tas.Core.Search
             stage.SeedInputs = job.SeedInputs.Skip(parent.Inputs.Length).Take(remaining).ToArray();
             stage.Routes = new SearchRoutes(1); stage.CollectArrivals = job.Options.CheckpointArrivals > 1;
             stage.Objective = new CheckpointSearchObjective {
-                Next = job.Options.UseCheckpointLookahead && target + 1 < route.Count ? route[target + 1].Copy() : null,
-                LookaheadFrames = job.Options.CheckpointLookaheadFrames, RemainingFrames = remaining,
+                Next = target + 1 < route.Count ? route[target + 1].Copy() : null,
+                MaintainMomentum = job.Options.MaintainMomentum,
+                LookaheadFrames = job.Options.UseCheckpointLookahead ? job.Options.CheckpointLookaheadFrames : 0, RemainingFrames = remaining,
                 PixelsPerFrame = Math.Max(.05f, job.Parameters.RunSpeed * 10 / job.Fps), Stop = stop
             };
             return stage;
@@ -334,8 +354,9 @@ namespace Igtap.Tas.Core.Search
         private static Arrival Start(ISearchSimulation simulation, CheckpointRoute route)
         {
             var state = simulation.State.Copy();
-            state.Checkpoint = route.Advance(0, state.Player.Position);
-            return new Arrival { State = state, Inputs = Array.Empty<FrameInput>(), Path = new[] { state.Player.Position } };
+            state.Checkpoint = route.AdvanceState(0, state);
+            return new Arrival { State = state, Inputs = Array.Empty<FrameInput>(), Path = new[] { state.Player.Position },
+                Nearest = route.DistanceToNext(state.Checkpoint, state.Player.Position) };
         }
 
         private static Arrival Replay(ISearchSimulation simulation, CheckpointRoute route, Arrival start,
@@ -344,6 +365,7 @@ namespace Igtap.Tas.Core.Search
             simulation.Restore(start.State);
             var path = new List<MotionVector>(start.Path);
             int progress = start.State.Checkpoint, used = 0;
+            double nearest = start.Nearest;
             SearchState state = start.State;
             var markers = mark ? new RouteMarkers(RouteSample.From(state)) : null;
             long pus = state.Pus;
@@ -357,35 +379,30 @@ namespace Igtap.Tas.Core.Search
                 used++; state = simulation.State;
                 markers?.Observe(used, RouteSample.From(state), (int)(state.Pus - pus));
                 pus = state.Pus;
-                path.Add(state.Player.Position); progress = route.Advance(progress, state.Player.Position);
-                if (stopAtNext && progress > start.State.Checkpoint || stopAtFinish && progress == route.Count) break;
+                path.Add(state.Player.Position);
+                int next = route.AdvanceState(progress, state);
+                if (next != progress) { progress = next; nearest = double.MaxValue; }
+                nearest = Math.Min(nearest, route.DistanceToNext(progress, state.Player.Position));
+                if (!state.MenuOpen && (stopAtNext && progress > start.State.Checkpoint || stopAtFinish && progress == route.Count)) break;
             }
             var end = state.Copy(); end.Checkpoint = progress;
             return new Arrival { State = end, Inputs = start.Inputs.Concat(rows.Take(used)).ToArray(), Path = path.ToArray(),
-                Rank = start.Inputs.Length + rank, BlockedBy = blocked, Markers = markers?.Finish() };
+                Rank = start.Inputs.Length + rank, BlockedBy = blocked, Markers = markers?.Finish(), Nearest = nearest };
         }
 
-        private static SearchRoutePreview Preview(CheckpointRoute route, MotionVector[] path, FrameInput[] inputs, string blockedBy)
-        {
-            double nearest = double.MaxValue;
-            int reached = 0;
-            foreach (var point in path)
-            {
-                int next = route.Advance(reached, point);
-                if (next != reached) { reached = next; nearest = double.MaxValue; }
-                nearest = Math.Min(nearest, route.DistanceToNext(reached, point));
-            }
-            return SearchRoutes.Preview(path, reached, nearest, inputs.Length, false, blockedBy, inputs);
-        }
+        private static SearchRoutePreview Preview(Arrival end) =>
+            SearchRoutes.Preview(end.Path, end.State.Checkpoint, end.Nearest, end.Inputs.Length, false, end.BlockedBy, end.Inputs);
 
         private static void Add(SearchResult target, SearchResult stage)
         {
             target.Evaluated += stage.Evaluated; target.SimulatedFrames += stage.SimulatedFrames; target.Pus += stage.Pus; target.Unsupported += stage.Unsupported;
             target.Reached += stage.Reached; target.ArchiveCells += stage.ArchiveCells; target.Splices += stage.Splices; target.Refinements += stage.Refinements;
             target.PlateauDrifts += stage.PlateauDrifts; target.ChainCombinations = Math.Max(target.ChainCombinations, stage.ChainCombinations);
+            target.WaveTiesBehind += stage.WaveTiesBehind; target.WaveShifts += stage.WaveShifts;
             target.StateHits += stage.StateHits; target.StateReplays += stage.StateReplays; target.ReplayFrames += stage.ReplayFrames; target.CacheBytes = Math.Max(target.CacheBytes, stage.CacheBytes);
             target.LookaheadSimulatedFrames += stage.LookaheadSimulatedFrames; target.WorkerTasks += stage.WorkerTasks; target.StolenTasks += stage.StolenTasks;
             target.GpuRollouts += stage.GpuRollouts; target.GpuProposals += stage.GpuProposals; target.WallclipTrials += stage.WallclipTrials;
+            target.PausliftTrials += stage.PausliftTrials;
             if (!string.IsNullOrEmpty(stage.GpuStatus)) target.GpuStatus = stage.GpuStatus;
             target.BlockedExamples = target.BlockedExamples.Concat(stage.BlockedExamples).Distinct().Take(8).ToArray();
         }

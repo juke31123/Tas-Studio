@@ -69,7 +69,7 @@ namespace Igtap.Tas.Runtime
                     Scope = "Matches the supplied recording in the installed game; does not independently prove unmodded-game equivalence." }, Formatting.Indented));
             }
             catch (Exception e) { Result += " Could not save report: " + e.Message; }
-            _session.ReportAudit(Result);
+            _session.ReportStatus(Result);
         }
     }
 }

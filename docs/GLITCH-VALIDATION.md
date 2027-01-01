@@ -134,6 +134,23 @@ orientation. The passive report now records the last mismatch, first-difference
 field counts and a separate post-first-spring comparison so its first 100
 diagnostics cannot conceal later divergence.
 
+## Path finder spike lift check
+
+Version 0.27.0 adds **Try Pauslifts** to Beam and Wave. For a fixed-rate
+simulator check, the Pauselift recorder world and initial pose were loaded
+at 280 FPS. Hold Jump through 40 PUs, release and advance to PU 43. The
+player is falling at approximately (3472.485, 871.091), facing away from the
+right wall. Target (3459.5, 1760.38) with radius 9. With no seed, each solver
+found a 36-row route. Counting from zero, the two Menu presses occurred on
+rows 19 and 35. The player reached Y 1760.38, resumed play and survived the
+next 20 neutral inputs. Shifting the initial physics phase by 3 ms moved the
+first press to row 20.
+
+This was a separate simulator test using the older passive world. That
+export lacks some geometry metadata required for a normal search capture.
+The test does not certify native playback, other approaches or every FPS.
+Production searches still require the normal geometry and replay checks.
+
 ## Remaining glitch work
 
 1. Expand the implemented passive replay path to animation, RNG/economy and
@@ -143,10 +160,10 @@ diagnostics cannot conceal later divergence.
    or accept a position-only comparison as proof.
 3. Add native fixed-FPS TAS fixtures for pauselift, pauselesslift and each inwall
    variant, including branch restoration and worker isolation.
-4. Enable explicit search technique policies only after their applicable checks
-   pass. Search currently rejects Menu actions and does not expose a validated
-   glitch policy. Manual editing already retains per-frame Jump, Dash and Menu
-   inputs, but that does not certify every glitch at every recording FPS.
+4. Cover the midair turn-back, reverse super and fast cling with native
+   recordings on both walls. Menu inputs in Path finder require the explicit
+   option and a closed menu at the finish. Manual editing retains per-frame
+   Jump, Dash and Menu inputs independently of the search option.
 
 The approximate static solver is not a replacement for these checks. Native
 candidate playback and explicit Save edits remain necessary.

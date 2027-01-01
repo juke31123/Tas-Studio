@@ -8,7 +8,7 @@ using Igtap.Tas.Core.Search;
 using Igtap.Tas.Core.Simulation;
 using Igtap.Tas.Core.Validation;
 
-if (args.Length == 1 && args[0] == "gpu-check") return GpuCheckCommand.Run();
+if (args.Length is 1 or 2 && args[0] == "gpu-check") return GpuCheckCommand.Run(args.Length == 2 ? args[1] : null);
 
 if(args.Length==3 && args[0]=="capture-replay") return PassiveReplay.Run(args[1],Path.GetFullPath(args[2]));
 if(args.Length==3 && args[0]=="capture-audit")

@@ -25,8 +25,11 @@ accepting it.
 
 The Path finder window shows which abilities are unlocked at the selected start
 frame. Use **Allowed abilities** to control Omni dash, Block swap, Refill orbs,
-and Zippers. Beam search offers optional GPU Assist on compatible OpenCL
-hardware. See [Path finder controls](docs/PATH-FINDER.md).
+and Zippers. In **Path finder → Advanced options** choose **GPU Assist (Beam)**
+or **GPU Search (experimental)**. GPU Search needs Vulkan. Start with the
+default batch of 16,384. Enable **Jump** and **Try wallclips** for wallclip
+setups. Both modes include their shaders. Beam also works on the CPU.
+See [Path finder controls](docs/PATH-FINDER.md).
 
 Use **Continue editing** from the mod settings after loading a TAS. Once the
 verified replay reaches the end, Studio opens in paused recording mode. Press
@@ -276,7 +279,7 @@ Requires IGTAP on Windows x64 with Recharge installed. Studio, Frame Editor and 
 3. Extract the ZIP into Recharge/Mods. The manifest must be at Recharge/Mods/Tas.Studio/mod.json. Preserve your data folder when updating an existing installation.
 4. Start IGTAP and open the game's settings / Mods page, then click **Tas Studio**. No TAS window appears automatically at game startup.
 5. Choose **Create New Tas**, **Load Tas**, or **Start Replay**. Creation keeps all stage, area, ability and world-upgrade options. Load selects a saved movie; Start Replay starts it separately. Creation/loading/replay launch require the main menu.
-6. After the game finishes loading and validates its starting state, the recording/replay pauses at frame zero and opens the desktop Studio and Frame Editor. Press F6 to begin or F7 to step.
+6. **Start Replay** plays the selection automatically after validation and returns to Tas Studio settings when finished. **Create New TAS** opens Studio and Frame Editor paused at frame zero. Press F6 to begin recording or F7 to step.
 
 The settings page also contains Enable/Disable and Open desktop editing windows. Clicking the mod's entry opens this page; it no longer toggles the mod directly. Disabling an active run saves/stops it before removing its runtime hooks.
 

@@ -20,14 +20,14 @@ namespace Igtap.Tas.Core.Search
         public static CheckpointLayout Capture(string map, SearchOptions options)
         {
             var copy = options.Copy();
-            var layout = new CheckpointLayout { Version = 1, Map = map, Points = copy.Checkpoints, Zones = copy.ForbiddenZones };
+            var layout = new CheckpointLayout { Version = LevelPair.Linked(copy.Checkpoints) ? 2 : 1, Map = map, Points = copy.Checkpoints, Zones = copy.ForbiddenZones };
             layout.Apply(map, options);
             return layout;
         }
 
         public SearchOptions Apply(string map, SearchOptions current)
         {
-            if (Version != 1) throw new InvalidDataException("Unsupported checkpoint map version.");
+            if (Version != 1 && Version != 2) throw new InvalidDataException("Unsupported checkpoint map version.");
             if (string.IsNullOrEmpty(map) || Map != map)
                 throw new InvalidDataException("This layout belongs to a different course, custom map or map revision.");
             if (Points == null || Points.Length > 64 || Zones == null || Points.Length + Zones.Length == 0)
@@ -38,6 +38,8 @@ namespace Igtap.Tas.Core.Search
                 point.Validate();
                 return point.Copy();
             });
+            LevelPair.ValidateRoute(next.Checkpoints);
+            if (Version == 1 && LevelPair.Linked(next.Checkpoints)) throw new InvalidDataException("This layout lacks level trigger support.");
             next.ForbiddenZones = (ForbiddenZone[])Zones.Clone();
             next.ValidateForbiddenZones();
             if (Points.Length > 0)

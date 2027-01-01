@@ -29,6 +29,21 @@ simulation. The static fallback cannot simulate moving boxes.
 
 ## Checkpoint map and timeline
 
+Choose **Level start** and click a gold **Start** marker or select a level
+from the list, which shows the nearest starts first. The map pins that
+trigger first and its matching green **Finish** last. Your current checkpoints
+stay between them. Click the map or use **Add current player** to insert points
+before the finish. To return to a manual route, select either pinned row and
+click **Unlink level**. **Clear route** removes all points.
+
+The start frame still controls where simulation begins. If the level timer is
+already running at that frame, the start counts immediately. Otherwise the
+player must activate the start. The game must register a successful finish
+after all intermediate points. A reset or a near miss cannot complete the level.
+Only active courses with one identifiable start and one real exit appear.
+Use **Refresh map** after changing areas. Maps without such a pair still
+support manual checkpoints. Linked layouts require Tas Studio 0.26.0 or later.
+
 **Save map...** writes a named `.tasmap` file with the ordered checkpoints,
 their radii, the finish and forbidden zones. The default folder is
 `Tas.Studio/data/checkpoint-maps`. Pause a TAS on the same course or custom
@@ -130,6 +145,70 @@ the Zippers checkbox controls new zipper contacts within the searched section.
 Player light is shown as an unlock. Teleporter contacts remain outside
 the supported search mechanics.
 
+## Maintain momentum
+
+**Advanced options > Maintain momentum** starts enabled. Beam and Wave favor
+routes that carry momentum toward the next checkpoint. The preference fades
+near the target and gives no credit for pushing into a wall or moving away.
+The fastest valid finish still wins. You can change this setting between
+**Improve Run** passes.
+
+Beam and Wave use the current unlocks and allowed actions to estimate how
+much horizontal speed a route retains. These flat-ground references were
+checked on the Speed map at 144 FPS with the standard movement settings.
+
+| Available actions | Peak horizontal speed (units/s) | Technique |
+|---|---:|---|
+| No Dash | 460 | Run |
+| Dash with Jump disabled in search | 1,670 | Horizontal dash |
+| Jump and Dash | 2,546.02 | Jump during a grounded forward dash |
+| Jump, Dash and Omni Dash | about 5,000 | Chain downward bounces, then land without jumping |
+
+One dash charge is enough on this floor because touching down refills it.
+The six other toggles (wall jump, air jump, light, block swap, refill orbs
+and zippers) did not change these peaks on the flat test map. Wall contacts,
+moving platforms and special objects on other maps can change the result.
+The targets only affect scoring. Higher speeds remain valid.
+
+On long approaches the simulator can try a diagonal dash-jump followed by
+straight-down dashes. Jumping late in the bounce window lets the cooldown
+run down on the ground. Once the landing reaches the horizontal speed limit,
+skipping Jump keeps the speed horizontal. The planner observes actual physics
+updates and tests ordinary inputs at the TAS frame rate. Shorter launches
+and other movement options remain available. Turn off Maintain momentum to
+disable these trials and their scoring preference.
+
+With **Time per checkpoint**, useful exit momentum can break ties between
+intermediate arrivals, including in Input chain mode. It never changes the
+recorded frame count or adds a lookahead simulation on its own.
+
+## Try Pauslifts
+
+Choose **Beam search** or **Wave search**. Under **Advanced options**, allow
+**Dash** and check **Try Pauslifts** beside **Try wallclips**. Turning **Dash**
+off clears and disables **Try Pauslifts**. After turning **Dash** back on,
+check **Try Pauslifts** again to opt in. The solver waits until the player has
+unlocked Dash and has a charge available, including upgrades earned along the
+route. Start on a live gameplay frame with the game menu closed.
+The setting is off by default and requires the game-code simulator. It is
+unavailable in VMAN and VMAN practice because pressing Pause can end the run.
+
+Near a wall on either side, the worker can try a straight drop, a midair
+turn-back, a reverse super with Jump, or a fast cling with Wall jump. It
+presses Dash without a direction, steers toward the wall during the freeze,
+and times the in-game Menu press to the next physics update. A second press
+resumes play. Each input and each paused frame counts against the frame limit.
+These trials run on the CPU even when GPU Search is active.
+
+**Pauslift trials** counts attempts. The worker keeps a lift only if the
+simulation gains height and resumes play. The finish must be reached alive
+with the game menu closed. Use **Verify candidate in game** before accepting.
+Keep the option enabled when improving a route that uses Menu.
+
+Timing depends on the TAS frame rate and physics phase. The spike drop was
+reproduced in simulation at 280 FPS. Other setups are experimental. A low
+frame rate can leave no input frame between two physics updates.
+
 ## Wallclip trials
 
 In **Advanced options**, enable **Try wallclips** with **Jump** checked in Beam or Wave search. The solver
@@ -227,6 +306,25 @@ requires every checkpoint in order and a living player inside the final circle.
 
 ## Frame targets, checkpoint budgets and lookahead
 
+- **Automatic frame target** is on by default for new Beam and Wave searches.
+  Choose the route and search time. The worker estimates the number of TAS frames
+  from the frame rate, checkpoint distances, climbs, obstacles, movement abilities
+  and starting speed. It adds room for detours and expands the limit as live
+  attempts approach it. Expanding keeps the search history and the same timer.
+  If progress stalls, the search samples a wider range of positions.
+- **Results** shows the initial estimate, current limit, expansion count and best
+  finish. With separate checkpoint timers, each retained arrival gets a new
+  estimate based on its position, velocity and resources. Displayed frame limits
+  include the frames used to reach that arrival. Expansions count across the
+  search. **Deepest attempt** can exceed the current limit after a faster
+  finish reduces it. A complete route becomes the
+  time to beat. Intermediate arrivals can take longer when keeping alternate routes
+  or scoring with lookahead. Improve Run always has room for the selected route.
+  The section still has a safety limit of 20,000 frames or the remaining movie
+  capacity, whichever is smaller. An estimate does not guarantee a solution.
+- Turn off **Automatic frame target** to enter a manual limit. Exhaustive input
+  chains always use manual limits. Existing jobs without the new option keep
+  their previous limits.
 - **Allow extra frames** switches **Maximum frames** to a target and enables
   **Extra frames allowed** in **Advanced options** (default **1000**). The hard ceiling is target
   plus allowance, across the complete section. Shorter valid routes remain better;
@@ -253,7 +351,7 @@ requires every checkpoint in order and a living player inside the final circle.
   uses arrival time alone. This is a heuristic estimate, not a guarantee of the
   best possible continuation. It costs extra simulation work within each budget.
 
-These controls work with Beam, Wave and exhaustive input-chain search. Progress
+Checkpoint timing and lookahead work with all three search modes. Progress
 includes the current checkpoint, its timer, committed frames and lookahead work.
 Leave **Time per checkpoint** off to use one budget for the whole route.
 
@@ -297,15 +395,28 @@ dependency, using our frame clock and full worker-owned snapshots. Its shared
 archive, random exploration, route mutations, plateau walking, segment splicing,
 compressed input history and bounded state caches remain upstream code.
 
-Source attribution: Wave search adapts `OfflineSolver` from
-[ChandlerFerry/IGTAPTasMod](https://github.com/ChandlerFerry/IGTAPTasMod), pinned
-to commit `134d96c6011dd729e75f86f95d6fc16382538aff`.
+Wave search adapts [OfflineSolver from ChandlerFerry/IGTAPTasMod](https://github.com/ChandlerFerry/IGTAPTasMod/blob/72dad2dc1a42f1c55340e03164c532f327aaa09e/enginesim/Runtime/OfflineSolver.cs).
+Tas Studio 0.28.0 uses [revision `72dad2dc`](https://github.com/ChandlerFerry/IGTAPTasMod/commit/72dad2dc1a42f1c55340e03164c532f327aaa09e).
+
+- **Block shifts** counts edits that move a stretch of 2–50 TAS frames one
+  frame earlier or later while keeping the route length the same. This lets
+  Wave adjust a turn or jump without shifting all the inputs that follow it.
+- **Ties behind** counts equal-time alternatives discarded for losing ground
+  along the same route. Every second worker compares the physics update
+  counts at nearby positions. Other workers can keep ties even if the player
+  falls behind briefly. Use at least two workers for both behaviors. One
+  worker still tries block shifts.
+
+Both features run automatically during Wave optimization, including
+**Improve Run**. Your checkpoint order and forbidden zones determine the
+route. The upstream Course 1 presets and record files are separate from
+Tas Studio's map and movie formats.
 
 The upstream macro-tick offsets (`dashJump`, `springDash`, lock/freeze stick and
 pause macros) and automatic technique-demo graft library are not enabled in this
 first frame adapter. They cannot be applied as movie frames without translation.
-Raw Jump/Dash/direction rows still run through the original game code at the TAS
-FPS, including frames between PUs. Ability restrictions and native verification
+Direction, Jump, Dash and optional Menu rows run through the original game code
+at the TAS FPS, including frames between PUs. Ability restrictions and native verification
 apply to every algorithm. Archive search reports the best found, not an exhaustive
 or globally optimal result. Its state cache budget is 64 MiB per worker and its
 shared archive budget is 64 MiB, in addition to the game worlds and runtime.
@@ -323,7 +434,7 @@ development. Selecting the archive option never silently falls back to beam.
 2. Enter **Start frame**, an already executed frame at or before the TAS cursor.
    **Use TAS cursor** copies the current frame. Set the maximum search frames, time
    budget, workers and allowed abilities.
-3. Optionally enable a frame target/allowance, per-checkpoint time and lookahead.
+3. Keep the automatic frame target or set a manual limit. Optionally enable per-checkpoint time and lookahead.
    Scroll the window when its lower controls do not fit the display.
 4. Click **Start search**. Path finder captures the current paused game directly.
    If you chose an earlier frame, IGTAP first replays to that frame once.
@@ -406,8 +517,45 @@ Wave already uses its upstream multithreaded solver; this checkbox affects Beam.
 More workers can spend more time rebuilding histories and initializing worlds.
 Start with two; compare on the section before increasing the count.
 
-**GPU Assist (Beam)** is optional and off by default. It uses the GPU's OpenCL
-driver to screen batches of short input chains with a simplified movement
+### GPU options for Beam
+
+Select **Beam** in **Search setup**, then open **Advanced options**.
+Both GPU options start off. Selecting one clears the other. The compatibility
+check tests each mode before enabling its checkbox. Wave and input-chain
+searches keep their existing CPU behavior.
+
+**GPU Search (experimental)** runs a Vulkan search while the CPU continues to
+expand and refine routes. Click **Batch** to cycle through 16,384, 32,768 and
+65,536 trials per generation. Start with 16,384 for quicker feedback. A larger
+batch explores more input combinations before returning results and may
+increase GPU load. Compare verified finish frames under the same time and
+frame limits to choose a setting for your map.
+
+The worker uploads a spatial index of static solids, convex polygon pieces,
+hazards and forbidden zones once for the job. At each batch it supplies up to
+four states from the current Beam search. Three generations compete on the
+GPU. Each group keeps a winner, varies button presses and hold times, and
+also tries fresh inputs. The GPU ranks ordered checkpoint progress first and
+compares completed paths by their arrival frame. It returns up to 16 short
+input sequences to the CPU, keeping the intermediate plans on the device.
+
+Enable **Jump** and **Try wallclips** in a game-code search to try turns,
+jump releases, reversals and a second jump on the same wall. GPU Search
+tests left and right walls, using the recording's frame rate and the 50 Hz
+physics clock. The model approximates collision corrections, jumps, dashes
+and ground rays. Moving platforms, physics boxes, changing terrain, upgrades
+and custom trigger effects still depend on the CPU simulator.
+
+**Screened** counts GPU trials across all generations, including mutations
+and repeated inputs. **CPU checks** counts finalists sent through the search
+simulator after removing duplicates. Only CPU replay can advance the route
+or claim a checkpoint. Verify the chosen candidate in game before accepting.
+GPU estimates never change the player's state or write inputs to the TAS.
+If the map exceeds the GPU storage limits or initialization fails, the worker
+tries GPU Assist and reports the fallback. CPU search remains available.
+
+**GPU Assist (Beam)** uses Vulkan to
+screen batches of short input chains with a simplified movement
 model. Beam runs the shortlisted inputs through its existing CPU simulator
 at the recording's FPS. The usual CPU expansion and route refinement also run,
 and in-game verification is still required. The screening model approximates
@@ -415,12 +563,35 @@ run, jump, wall jump and dash movement. Terrain, triggers and moving objects are
 handled during the CPU checks.
 
 Opening Path finder runs a short compatibility check in the background. The
-checkbox stays disabled until the worker has compiled and run the actual Beam
-kernel on an OpenCL GPU. The status shows the compatible GPU or the reason the
-check failed. The portable check works before the simulator's first-use setup.
-During search, the status also shows how many chains the GPU screened and how
-many went to the CPU. Beam can continue on the CPU if the graphics driver fails
-after a successful check.
+worker runs the Beam shader on a Vulkan GPU and checks the results. It tries
+OpenCL if Vulkan is unavailable or fails the check. If both fail, the
+checkbox stays disabled and CPU search remains available. The status shows
+the active API and GPU or the reason the check failed. The portable check
+works before the simulator's first-use setup. Both workers include the
+compiled shader, so players only need their graphics driver.
+
+During search, the status shows how many chains the GPU screened and how
+many went to the CPU. If Vulkan reports a dispatch error, Beam keeps running
+on the CPU while it tries OpenCL. A failed OpenCL dispatch leaves Beam on CPU.
+
+For troubleshooting, run either worker with `gpu-check vulkan` or
+`gpu-check opencl` to test a specific driver. To start with OpenCL on
+hardware where it performs better, set the environment variable
+`TAS_STUDIO_GPU=opencl` before starting the game. Unset it or use `auto`
+to restore Vulkan with automatic fallback. The value `vulkan` limits
+the initial check to Vulkan.
+
+When editing either shader, rebuild its embedded binary with glslang and
+include the updated `.spv` alongside the source. Run the probes from the
+repository root. Set `$managed` to the game's Managed directory for the
+Newtonsoft.Json reference. The Assist comparison requires both drivers.
+
+```powershell
+glslang -V --target-env vulkan1.0 -Os --spirv-val -o Engine.Host/Gpu/BeamScreen.spv Engine.Host/Gpu/BeamScreen.comp
+glslang -V --target-env vulkan1.0 -Os --spirv-val -o Engine.Host/Gpu/BeamSearch.spv Engine.Host/Gpu/BeamSearch.comp
+dotnet run --project Tests/BeamGpu.Probe.csproj -c Release
+dotnet run --project Tests/GpuSearch.Probe.csproj -c Release -p:ManagedDir="$managed"
+```
 
 Developers can compare affinity/stealing without starting the game:
 

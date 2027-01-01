@@ -44,7 +44,8 @@ namespace Igtap.Tas.UI
         private SearchRoutePreview _selectedPreview;
         private MotionVector[] _prediction = Array.Empty<MotionVector>();
         private int _cursor, _join, _last, _first;
-        private bool _markers, _fitAfterLoad;
+        private bool _markers, _fitAfterLoad, _pickLevel, _fitLevel, _unlinkLabel;
+        private LevelPair[] _choices = Array.Empty<LevelPair>();
         private string _notice = "";
         private string _dragSignature;
         private int _dragIndex=-1,_dragX,_dragY;
@@ -118,18 +119,20 @@ namespace Igtap.Tas.UI
             Add(32, "msctls_trackbar32", "");
             Add(33, "STATIC", "");
             Add(34, "BUTTON", "Avoid crossings", check: true);
+            Add(35, "BUTTON", "Level start");
             _tooltips = new NativeTooltips(_handle, _controls,
                 (1, "Recapture collider outlines in the current game world. Useful after a map or level change."),
                 (2, "Fit the player, checkpoints, and selected candidate route into view."),
                 (3, "Center the map on the player without changing the route."),
-                (5, "Checkpoints are visited in order. The last checkpoint is the finish. Select a point to edit it."),
+                (5, "Select a checkpoint to edit it. In Level start mode, choose a level from this list or click its gold marker."),
                 (7, "Horizontal world coordinate of the selected checkpoint."),
                 (9, "Vertical world coordinate of the selected checkpoint."),
                 (11, "Distance from the center that counts as hitting the checkpoint, in world units."),
                 (12, "Apply the coordinates and radius to the selected checkpoint."),
                 (13, "Visit this checkpoint one place earlier in the route."),
                 (14, "Visit this checkpoint one place later in the route."),
-                (15, "Remove the selected checkpoint. The last remaining point becomes the finish."),
+                (15, "Remove this checkpoint. On a level start or finish, unlink both triggers and keep the intermediate points."),
+                (35, "Show selectable level starts. Click a start to pin its matching finish. Existing checkpoints stay between them. Click this button again to cancel."),
                 (16, "Clear the checkpoint list for this search."),
                 (17, "Place a checkpoint at the player's current world position."),
                 (21, "Preview a route on the map. A winning route appears first, followed by partial routes ranked by checkpoints reached and distance to the next point."),
@@ -143,10 +146,11 @@ namespace Igtap.Tas.UI
                 (32, "Drag through the recorded TAS and the selected prediction. Left and right step one frame. This does not move the game or edit inputs."),
                 (24, "Toggle forbidden zone editing. Drag a rectangle to add a zone. Drag a red zone to move it. Searches reject the player position crossing any marked zone."),
                 (25, "Remove the selected forbidden zone."));
-            if(View!=null)N.SetWindowText(_controls[11],View.Options.GoalRadius.ToString("R",CultureInfo.InvariantCulture));
+            if(View!=null && !LevelPair.Linked(Points))N.SetWindowText(_controls[11],View.Options.GoalRadius.ToString("R",CultureInfo.InvariantCulture));
             Fonts();
             _signature="";_revision=-1;_requestedMapKey=null;_routes=null;_zoneMode=false;_selectedZone=-1;
             _shownZones=Array.Empty<ForbiddenZone>();_selectedPreview=null;_recorded=null;_notice="";_fitAfterLoad=false;
+            _pickLevel = _fitLevel = _unlinkLabel = false;
             Layout();Refresh();
             if(_visible)N.ShowWindow(_handle,5);
         }
@@ -175,6 +179,7 @@ namespace Igtap.Tas.UI
                 (int)(x * _scale), (int)(y * _scale), (int)(width * _scale), (int)(height * _scale), 0));
             _map=new N.Rect{Left=(int)(16*_scale),Top=(int)(92*_scale),Right=(int)((side-16)*_scale),Bottom=(int)((h-100)*_scale)};
             Move(1,16,14,112,30);Move(2,134,14,92,30);Move(3,232,14,124,30);Move(31,362,14,114,30);
+            Move(35,482,14,98,30);
             Move(28,side,14,132,30);Move(29,side+144,14,132,30);
             Move(30,16,52,154,30); Move(26,180,57,82,25); Move(27,264,52,60,30);
             Move(34,334,52,138,30); Move(23,476,52,104,30);
@@ -220,6 +225,7 @@ namespace Igtap.Tas.UI
             if(View==null||View.Busy||View.Preview||Pending)throw new InvalidOperationException("Wait for the current search or checkpoint edit to finish.");
             if(points.Count>64)throw new ArgumentException("Use at most 64 checkpoints.");
             foreach(var p in points)p.Validate();
+            LevelPair.ValidateRoute(points.ToArray());
             _selected=selected;var options=View.Options.Copy();options.Checkpoints=points.ToArray();
             Send(new Command{Action="searchCheckpoints",SearchOptions=options});
         }
@@ -227,7 +233,9 @@ namespace Igtap.Tas.UI
         {
             if(_selected<0||_selected>=Points.Length)return;
             var p=Points[_selected];N.SetWindowText(_controls[7],p.X.ToString("R",CultureInfo.InvariantCulture));
-            N.SetWindowText(_controls[9],p.Y.ToString("R",CultureInfo.InvariantCulture));N.SetWindowText(_controls[11],p.Radius.ToString("R",CultureInfo.InvariantCulture));
+            N.SetWindowText(_controls[9],p.Y.ToString("R",CultureInfo.InvariantCulture));
+            // A gate's steering radius is unrelated to the author's next manual point.
+            if (p.Gate == null) N.SetWindowText(_controls[11],p.Radius.ToString("R",CultureInfo.InvariantCulture));
         }
         private void Click(int id)
         {
@@ -240,11 +248,31 @@ namespace Igtap.Tas.UI
                 return;
             }
             if (id == 31) { Fit(true); return; }
+            if (id == 35 && Editable && _geometryVisible)
+            {
+                EndInteraction();
+                _pickLevel = !_pickLevel && View.Levels.Length > 0;
+                if (_pickLevel)
+                {
+                    var player = View.Player;
+                    _choices = View.Levels.OrderBy(pair => Math.Pow(pair.Start.X-player.X,2) + Math.Pow(pair.Start.Y-player.Y,2)).ToArray();
+                }
+                _zoneMode = false;
+                _error = "";
+                _notice = View.Levels.Length == 0 ? "No active level with a matching start and finish was found. Try Refresh map." : "";
+                N.InvalidateRect(_controls[24], IntPtr.Zero, false);
+                N.InvalidateRect(_controls[35], IntPtr.Zero, false);
+                Fit();
+                Refresh();
+                return;
+            }
             if (id == 34) { _crossingsChanged?.Invoke(N.SendMessage(_controls[34], 0xF0, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1); return; }
             if (id == 24)
             {
                 EndInteraction();
                 _zoneMode = !_zoneMode;
+                _pickLevel = false;
+                N.InvalidateRect(_controls[35], IntPtr.Zero, false);
                 N.InvalidateRect(_controls[24], IntPtr.Zero, false);
                 Refresh();
                 return;
@@ -261,6 +289,7 @@ namespace Igtap.Tas.UI
             }
             var points=new List<SearchCheckpoint>(Array.ConvertAll(Points,p=>p.Copy()));
             bool selected=_selected>=0&&_selected<points.Count;
+            bool pinned = selected && points[_selected].Gate != null;
             switch(id)
             {
                 case 23:
@@ -269,11 +298,14 @@ namespace Igtap.Tas.UI
                 case 1:Send(new Command{Action="searchMap"});break;
                 case 2:Fit();break;
                 case 3:if(View!=null){_centerX=View.Player.X;_centerY=View.Player.Y;}break;
-                case 12:if(selected){points[_selected]=new SearchCheckpoint{X=Number(7),Y=Number(9),Radius=Number(11)};Save(points,_selected);}break;
+                case 12:if(selected && !pinned){points[_selected]=new SearchCheckpoint{X=Number(7),Y=Number(9),Radius=Number(11)};Save(points,_selected);}break;
                 case 13:case 14:
                     int next=_selected+(id==13?-1:1);
-                    if(selected&&next>=0&&next<points.Count){var p=points[_selected];points[_selected]=points[next];points[next]=p;Save(points,next);}break;
-                case 15:if(selected){points.RemoveAt(_selected);Save(points,Math.Min(_selected,points.Count-1));}break;
+                    if(selected&&!pinned&&next>=0&&next<points.Count&&points[next].Gate==null){var p=points[_selected];points[_selected]=points[next];points[next]=p;Save(points,next);}break;
+                case 15:
+                    if (pinned) Save(LevelPair.Select(Points, null), 0);
+                    else if(selected){points.RemoveAt(_selected);Save(points,Math.Min(_selected,points.Count-1));}
+                    break;
                 case 16:Save(new List<SearchCheckpoint>(),-1);break;
                 case 17:Send(new Command{Action="searchCheckpointPlayer",Value=Number(11)});break;
             }
@@ -296,22 +328,39 @@ namespace Igtap.Tas.UI
             if(N.GetCapture()==_handle)N.ReleaseCapture();
             if(_handle!=IntPtr.Zero)N.InvalidateRect(_handle,IntPtr.Zero,false);
         }
+        private void Link(LevelPair pair)
+        {
+            if (!Editable || !_pickLevel || !_geometryVisible) return;
+            Save(LevelPair.Select(Points, pair), 0);
+            _pickLevel = false;
+            _fitLevel = true;
+            N.InvalidateRect(_controls[35], IntPtr.Zero, false);
+        }
         private void BeginPoint(int x,int y)
         {
             if(View==null||View.Busy||View.Preview||Pending)throw new InvalidOperationException("Wait for the current search or checkpoint edit to finish.");
+            if (_pickLevel)
+            {
+                var pair = View.Levels.Where(p => GateHit(p.Start, x, y))
+                    .OrderBy(p => Math.Abs(ScreenX(p.Start.X)-x) + Math.Abs(ScreenY(p.Start.Y)-y)).FirstOrDefault();
+                if (pair != null) Link(pair);
+                return;
+            }
             int hit=-1;double closest=double.MaxValue;
             for(int i=0;i<Points.Length;i++)
             {
                 double dx=x-ScreenX(Points[i].X),dy=y-ScreenY(Points[i].Y),distance=dx*dx+dy*dy;
                 double radius=Math.Max(18*_scale,Math.Min(36*_scale,Points[i].Radius*_zoom));
-                if(distance<=radius*radius&&distance<closest){hit=i;closest=distance;}
+                if((Points[i].Gate == null ? distance<=radius*radius : GateHit(Points[i], x, y))&&distance<closest){hit=i;closest=distance;}
             }
             if(hit<0)
             {
                 var list=new List<SearchCheckpoint>(Array.ConvertAll(Points,p=>p.Copy()));
-                list.Add(new SearchCheckpoint{X=(float)WorldX(x),Y=(float)WorldY(y),Radius=Number(11)});Save(list,list.Count-1);return;
+                int index = LevelPair.InsertIndex(list);
+                list.Insert(index,new SearchCheckpoint{X=(float)WorldX(x),Y=(float)WorldY(y),Radius=Number(11)});Save(list,index);return;
             }
             _selected=hit;N.SendMessage(_controls[5],0x186,new IntPtr(hit),IntPtr.Zero);SelectPoint();
+            if (Points[hit].Gate != null) { Refresh(); N.InvalidateRect(_handle,ref _map,false); return; }
             _dragIndex=hit;_dragPoints=Array.ConvertAll(Points,p=>p.Copy());_dragSignature=SearchFiles.Hash(Points);
             _dragX=x;_dragY=y;_dragMoved=false;_dragOffsetX=Points[hit].X-WorldX(x);_dragOffsetY=Points[hit].Y-WorldY(y);
             N.SetFocus(_handle);N.SetCapture(_handle);N.InvalidateRect(_handle,IntPtr.Zero,false);
@@ -497,7 +546,11 @@ namespace Igtap.Tas.UI
         private void Fit(bool fullPath = false)
         {
             if(View==null)return;double minX=View.Player.X-128,maxX=View.Player.X+128,minY=View.Player.Y-128,maxY=View.Player.Y+128;
-            foreach(var p in Points){minX=Math.Min(minX,p.X-p.Radius);maxX=Math.Max(maxX,p.X+p.Radius);minY=Math.Min(minY,p.Y-p.Radius);maxY=Math.Max(maxY,p.Y+p.Radius);}
+            foreach(var p in _pickLevel ? View.Levels.Select(pair => pair.Start) : Points)
+            {
+                float rx = p.Gate?.HalfWidth ?? p.Radius, ry = p.Gate?.HalfHeight ?? p.Radius;
+                minX=Math.Min(minX,p.X-rx);maxX=Math.Max(maxX,p.X+rx);minY=Math.Min(minY,p.Y-ry);maxY=Math.Max(maxY,p.Y+ry);
+            }
             foreach (var zone in Zones)
             { minX = Math.Min(minX, zone.MinX); maxX = Math.Max(maxX, zone.MaxX); minY = Math.Min(minY, zone.MinY); maxY = Math.Max(maxY, zone.MaxY); }
             if (SelectedRoute is SearchRoutePreview route)
@@ -526,14 +579,35 @@ namespace Igtap.Tas.UI
             }
             if(stale&&View.CanStart&&!Pending&&_requestedMapKey!=snapshot.LoadedMapKey)
             {_requestedMapKey=snapshot.LoadedMapKey;Send(new Command{Action="searchMap"});}
-            string signature=SearchFiles.Hash(Points);
+            if (_pickLevel && (!Editable || stale || View.MapRevision != _revision))
+            {
+                _pickLevel = false;
+                N.InvalidateRect(_controls[35], IntPtr.Zero, false);
+            }
+            string signature=_pickLevel ? "levels" : SearchFiles.Hash(Points);
             if(signature!=_signature)
             {
                 if (_dragIndex >= 0 && signature != _dragSignature) EndInteraction();
                 _signature=signature;N.SendMessage(_controls[5],0x184,IntPtr.Zero,IntPtr.Zero);
-                for(int i=0;i<Points.Length;i++)N.SendText(_controls[5],0x180,IntPtr.Zero,(i+1)+". "+Points[i].X.ToString("0.#",CultureInfo.InvariantCulture)+", "+Points[i].Y.ToString("0.#",CultureInfo.InvariantCulture)+"  r="+Points[i].Radius.ToString("0.#",CultureInfo.InvariantCulture));
+                N.SetWindowText(_controls[22], _pickLevel ? "Choose a start (nearest first)" : "Checkpoint order and finish");
+                if (_pickLevel)
+                {
+                    foreach (var choice in _choices)
+                    {
+                        var start = choice.Start;
+                        N.SendText(_controls[5], 0x180, IntPtr.Zero, FormattableString.Invariant($"Level {start.Gate.Course}    {start.X:0}, {start.Y:0}"));
+                    }
+                }
+                else for(int i=0;i<Points.Length;i++)
+                {
+                    var p = Points[i];
+                    string label = p.Gate == null ? FormattableString.Invariant($"{p.X:0.#}, {p.Y:0.#}  r={p.Radius:0.#}") :
+                        $"Level {p.Gate.Course} {(p.Gate.Finish ? "finish" : "start")} (pinned)";
+                    N.SendText(_controls[5],0x180,IntPtr.Zero,(i+1)+". "+label);
+                }
                 _selected=Math.Max(Points.Length==0?-1:0,Math.Min(_selected,Points.Length-1));
-                N.SendMessage(_controls[5],0x186,new IntPtr(_selected),IntPtr.Zero);SelectPoint();N.InvalidateRect(_handle,IntPtr.Zero,false);
+                if (!_pickLevel) { N.SendMessage(_controls[5],0x186,new IntPtr(_selected),IntPtr.Zero); SelectPoint(); }
+                N.InvalidateRect(_handle,IntPtr.Zero,false);
             }
             if(View.MapRevision>0&&_revision!=View.MapRevision){bool first=_revision<0;_revision=View.MapRevision;if(first)Fit();N.InvalidateRect(_handle,IntPtr.Zero,false);}
             if (!_shownZones.SequenceEqual(Zones))
@@ -566,6 +640,7 @@ namespace Igtap.Tas.UI
             }
             bool editable = Editable;
             Timeline(View, geometryVisible);
+            if (_fitLevel && !Pending) { _fitLevel = false; Fit(); }
             if (_fitAfterLoad && !Pending)
             {
                 _fitAfterLoad = false;
@@ -575,7 +650,21 @@ namespace Igtap.Tas.UI
             N.EnableWindow(_controls[28], !Pending && !stale && (Points.Length + Zones.Length > 0));
             N.EnableWindow(_controls[29], editable && View.CanStart && !stale);
             if ((!editable || stale) && (_dragIndex >= 0 || _zoneDrawing)) EndInteraction();
-            foreach(int id in new[]{7,9,11,12,13,14,15,16,17})N.EnableWindow(_controls[id],editable);
+            bool selected = _selected >= 0 && _selected < Points.Length;
+            bool pinned = selected && Points[_selected].Gate != null;
+            if (pinned != _unlinkLabel) { _unlinkLabel = pinned; N.SetWindowText(_controls[15], pinned ? "Unlink level" : "Delete point"); }
+            bool editPoint = editable && !_pickLevel;
+            bool movable = editPoint && selected && !pinned;
+            N.EnableWindow(_controls[7],editPoint && !pinned);
+            N.EnableWindow(_controls[9],editPoint && !pinned);
+            N.EnableWindow(_controls[11],editPoint);
+            N.EnableWindow(_controls[12],movable);
+            N.EnableWindow(_controls[13],movable && _selected > 0 && Points[_selected-1].Gate == null);
+            N.EnableWindow(_controls[14],movable && _selected+1 < Points.Length && Points[_selected+1].Gate == null);
+            N.EnableWindow(_controls[15],editPoint && selected);
+            N.EnableWindow(_controls[16],editPoint);
+            N.EnableWindow(_controls[17],editPoint);
+            N.EnableWindow(_controls[35],editable && !stale);
             N.EnableWindow(_controls[23], CanImprove);
             N.EnableWindow(_controls[24], editable && !stale);
             N.EnableWindow(_controls[25], editable && !stale && _zoneMode && _selectedZone >= 0 && _selectedZone < Zones.Length);
@@ -584,7 +673,12 @@ namespace Igtap.Tas.UI
                 Points.Length+" checkpoints. Last is the finish. Drag points to move. Middle-drag to pan. Wheel to zoom.";
             if (_error.Length == 0 && !stale && !Pending && SelectedRoute is SearchRoutePreview shown && !string.IsNullOrEmpty(shown.BlockedBy))
                 status = $"Stopped after {shown.Frames} frames. {shown.BlockedBy}";
-            if (View.Busy || View.Preview || _zoneMode) _notice = "";
+            if (View.Busy || View.Preview || _zoneMode || _pickLevel) _notice = "";
+            if (_error.Length == 0 && !stale && !Pending && !_zoneMode && !View.Busy && !View.Preview)
+            {
+                if (_pickLevel) status = "Click a gold start or choose a level from the list. Click Level start again to cancel.";
+                else if (LevelPair.Linked(Points)) status = $"Level {Points[0].Gate.Course} linked. Click to add points before the finish. Select either gate to unlink.";
+            }
             if (_error.Length == 0 && !stale && !Pending && _notice.Length > 0) status = _notice;
             if (_error.Length == 0 && !stale && !Pending && View.RouteReplayStatus.Length > 0)
                 status = View.RouteReplayStatus;
@@ -615,7 +709,14 @@ namespace Igtap.Tas.UI
                     case 0x111:
                         int id=(int)(wp.ToInt64()&0xffff),code=(int)((wp.ToInt64()>>16)&0xffff);
                         if (id == 27 && code == 0x300 && _controls.ContainsKey(27)) _timerChanged?.Invoke(Text(27));
-                        if(id==5&&code==1){_selected=N.SendMessage(_controls[5],0x188,IntPtr.Zero,IntPtr.Zero).ToInt32();SelectPoint();N.InvalidateRect(hwnd,IntPtr.Zero,false);}
+                        if(id==5&&code==1)
+                        {
+                            int row=N.SendMessage(_controls[5],0x188,IntPtr.Zero,IntPtr.Zero).ToInt32();
+                            if (_pickLevel) { if (row >= 0 && row < _choices.Length) Link(_choices[row]); }
+                            else { _selected=row; SelectPoint(); }
+                            Refresh();
+                            N.InvalidateRect(hwnd,IntPtr.Zero,false);
+                        }
                         else if (id == 21 && code == 1)
                         {
                             _selectedRoute = N.SendMessage(_controls[21], 0x188, IntPtr.Zero, IntPtr.Zero).ToInt32();
@@ -651,7 +752,7 @@ namespace Igtap.Tas.UI
                         return IntPtr.Zero;
                     case 0x2B:
                         var draw = Marshal.PtrToStructure<N.DrawItem>(lp);
-                        _theme.Button(draw, selected: draw.Id == 24 && _zoneMode || draw.Id == 30 && _markers);
+                        _theme.Button(draw, selected: draw.Id == 24 && _zoneMode || draw.Id == 30 && _markers || draw.Id == 35 && _pickLevel);
                         return new IntPtr(1);
                     case 0x133:case 0x134:case 0x135:case 0x138:uint c=message==0x133||message==0x134?NativeTheme.Input:NativeTheme.Back;N.SetBkColor(wp,c);N.SetTextColor(wp,NativeTheme.Text);return _theme.Brush(c);
                     case 0x14:return new IntPtr(1);
@@ -694,6 +795,7 @@ namespace Igtap.Tas.UI
                     for(int i=0;i<points.Length;i++)
                     {
                         var p=points[i];if(i>0)Line(memory,ScreenX(points[i-1].X),ScreenY(points[i-1].Y),ScreenX(p.X),ScreenY(p.Y),NativeTheme.Muted);
+                        if (p.Gate != null) { DrawGate(memory, p); continue; }
                         int px=ScreenX(p.X),py=ScreenY(p.Y),radius=(int)Math.Min(100000,Math.Max(4,p.Radius*_zoom));
                         Circle(memory,px,py,radius,i==_selected?NativeTheme.Amber:NativeTheme.Green);
                         var label=new N.Rect{Left=px-18,Top=py-13,Right=px+18,Bottom=py+13};_theme.Box(memory,label,NativeTheme.Back,5);
@@ -713,12 +815,33 @@ namespace Igtap.Tas.UI
                         Circle(memory, x, y, (int)(9 * _scale), NativeTheme.Back);
                         Circle(memory, x, y, (int)(8 * _scale), NativeTheme.Text);
                     }
+                    if (_pickLevel && ShowsGeometry(snapshot))
+                        foreach (var pair in snapshot.Search.Levels) DrawGate(memory, pair.Start);
                 }
                 finally{N.RestoreDC(memory,saved);}
                 N.BitBlt(dc,0,0,area.Right,area.Bottom,memory,0,0,0x00CC0020);
             }
             finally{if(oldBitmap!=IntPtr.Zero)N.SelectObject(memory,oldBitmap);if(bitmap!=IntPtr.Zero)N.DeleteObject(bitmap);if(memory!=IntPtr.Zero)N.DeleteDC(memory);N.EndPaint(hwnd,ref paint);}
         }
+        private bool GateHit(SearchCheckpoint p, int x, int y) =>
+            Math.Abs(ScreenX(p.X)-x) <= GateLabelWidth(p)*_scale && Math.Abs(ScreenY(p.Y)-y) <= 12*_scale ||
+            Math.Abs(WorldX(x)-p.X) <= p.Gate.HalfWidth && Math.Abs(WorldY(y)-p.Y) <= p.Gate.HalfHeight;
+
+        private static int GateLabelWidth(SearchCheckpoint point) => point.Gate.Course >= 1000 ? 57 : 38;
+
+        private void DrawGate(IntPtr dc, SearchCheckpoint point)
+        {
+            var g = point.Gate;
+            uint color = g.Finish ? NativeTheme.Green : NativeTheme.Amber;
+            int l = ScreenX(point.X-g.HalfWidth), r = ScreenX(point.X+g.HalfWidth);
+            int t = ScreenY(point.Y+g.HalfHeight), b = ScreenY(point.Y-g.HalfHeight);
+            Line(dc,l,t,r,t,color); Line(dc,r,t,r,b,color); Line(dc,r,b,l,b,color); Line(dc,l,b,l,t,color);
+            int x = ScreenX(point.X), y = ScreenY(point.Y), w = (int)(GateLabelWidth(point)*_scale), h = (int)(12*_scale);
+            var label = new N.Rect { Left=x-w, Right=x+w, Top=y-h, Bottom=y+h };
+            _theme.Box(dc, label, NativeTheme.Back, 5);
+            _theme.Label(dc, label, (g.Finish ? "Finish " : "Start ") + g.Course, color, _theme.Normal, 0x8825);
+        }
+
         private void DrawZones(IntPtr dc, ForbiddenZone[] zones)
         {
             if (zones.Length == 0 && !_zonePreview.HasValue) return;

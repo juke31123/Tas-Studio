@@ -1,0 +1,124 @@
+#version 450
+
+// Vulkan counterpart of BeamScreen.cl. Keep the RNG sequence, inputs and
+// 50 Hz PU schedule identical. The CPU validates shortlisted input chains.
+layout(local_size_x = 64) in;
+
+struct Anchor {
+    float x, y, vx, vy;
+    float targetX, targetY, radius, phase, scale;
+    int frames, flags, airJumps, dashes, dashTicks, previous;
+};
+struct Settings {
+    float frameDelta, runSpeed, acceleration, jump, airJump, gravity, maxFall, dashSpeed;
+    int dashTicks, abilities, omniDash;
+    uint seed;
+};
+struct Trial {
+    float score;
+    int first, second, third, firstLength, secondLength, thirdLength;
+};
+
+layout(std430, set = 0, binding = 0) buffer Batch {
+    Settings parameters;
+    Anchor anchors[4];
+    Trial trials[];
+};
+
+uint next_random(inout uint state)
+{
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+int make_input(inout uint seed, int allowed, int direction, bool bias)
+{
+    uint roll = next_random(seed);
+    int x = bias ? direction : int(roll % 3u) - 1;
+    int y = (roll & 32u) != 0u ? 0 : int((roll >> 6) % 3u) - 1;
+    return (x + 1) + (y + 1) * 3 + 9 * (int(roll >> 12) & allowed);
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    Settings settings = parameters;
+    Anchor a = anchors[index / 512u];
+    uint random = (index + 1u) * 747796405u ^ settings.seed;
+    if (random == 0u) random = 1u;
+    int direction = a.targetX >= a.x ? 1 : -1;
+    int mask = ((settings.abilities & 1) != 0 ? 1 : 0) | ((settings.abilities & 4) != 0 ? 2 : 0);
+    int first = make_input(random, mask, direction, (index & 3u) != 0u);
+    int second = make_input(random, mask, direction, (index & 1u) != 0u);
+    int third = make_input(random, mask, direction, (index & 7u) != 0u);
+    uint halfFrames = uint(max(1, a.frames / 2));
+    int firstLength = min(a.frames, 1 + int(next_random(random) % halfFrames));
+    int secondLength = min(a.frames - firstLength, 1 + int(next_random(random) % halfFrames));
+    int thirdLength = min(a.frames - firstLength - secondLength, int(next_random(random) % uint(a.frames + 1)));
+    int framesToTry = firstLength + secondLength + thirdLength;
+
+    float x = a.x, y = a.y, vx = a.vx, vy = a.vy;
+    precise float phase = a.phase;
+    bool grounded = (a.flags & 1) != 0;
+    bool wall = (a.flags & 2) != 0;
+    int facing = (a.flags & 4) != 0 ? 1 : -1;
+    bool jump = (a.flags & 8) != 0, dash = (a.flags & 16) != 0;
+    int airJumps = a.airJumps, dashes = a.dashes, dashTicks = a.dashTicks;
+    int previous = a.previous;
+    float infinity = uintBitsToFloat(0x7f800000u);
+    float best = infinity, remaining = infinity;
+    for (int frame = 0; frame < framesToTry; ++frame)
+    {
+        int row = frame < firstLength ? first : frame < firstLength + secondLength ? second : third;
+        phase += settings.frameDelta * a.scale;
+        while (phase >= .02)
+        {
+            phase -= .02;
+            int moveX = previous % 3 - 1, moveY = previous / 3 % 3 - 1;
+            if (dash && dashes > 0 && dashTicks <= 0)
+            {
+                vec2 aim = vec2(moveX, moveY);
+                if (settings.omniDash == 0 || aim == vec2(0)) aim = vec2(facing, 0);
+                if (settings.omniDash == 2 && (moveY > 0 || (moveY < 0 && !grounded)))
+                {
+                    trials[index].score = infinity;
+                    return;
+                }
+                aim = normalize(aim) * settings.dashSpeed;
+                vx = aim.x; vy = aim.y;
+                dashTicks = settings.dashTicks;
+                --dashes;
+            }
+            dash = false;
+            if (dashTicks > 0) --dashTicks;
+            else
+            {
+                vx += clamp(moveX * settings.runSpeed - vx, -settings.acceleration, settings.acceleration);
+                vy = grounded ? 0.0 : max(-settings.maxFall, vy - settings.gravity);
+                if (jump && (grounded || (wall && (settings.abilities & 8) != 0) ||
+                    (airJumps > 0 && (settings.abilities & 2) != 0)))
+                {
+                    if (grounded || wall) vy = settings.jump;
+                    else { vy = settings.airJump; --airJumps; }
+                    if (!grounded && wall) vx = -facing * settings.runSpeed;
+                    grounded = false;
+                }
+            }
+            jump = false;
+            wall = false;
+            if (moveX != 0) facing = moveX;
+            x += vx * .02;
+            y += vy * .02;
+            if ((a.flags & 1) != 0 && y < a.y) { y = a.y; vy = 0; grounded = true; }
+        }
+        int pressed = (row / 9) & ~(previous / 9);
+        jump = jump || (pressed & 1) != 0;
+        dash = dash || (pressed & 2) != 0;
+        previous = row;
+        remaining = max(0.0, length(vec2(a.targetX - x, a.targetY - y)) - a.radius);
+        best = min(best, remaining + frame * .25);
+    }
+    trials[index] = Trial(best + remaining * .25, first, second, third, firstLength, secondLength, thirdLength);
+}

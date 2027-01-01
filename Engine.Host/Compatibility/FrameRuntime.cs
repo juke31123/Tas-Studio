@@ -184,6 +184,7 @@ namespace IGTAP.EngineSim
         public int StepStudioFrame(StudioInput input) => StepStudioFrame(input, null);
         public int StepStudioFrame(StudioInput input, StudioObservedFrame observed)
         {
+            StudioCourseFinished = false;
             if (_studioScheduler == null || IGTAP.EngineSim.Engine.Scheduler != _studioScheduler)
                 throw new InvalidOperationException("This worker thread does not own the simulation.");
             if (float.IsNaN(input.X) || float.IsNaN(input.Y) || Math.Abs(input.X) > 1 || Math.Abs(input.Y) > 1 ||
@@ -331,6 +332,7 @@ namespace IGTAP.EngineSim
             _studioContinuous = state.EndPacing;
             _studioInterpolate = state.Interpolate;
             _studioCheckpoint=state.Checkpoint;
+            StudioCourseFinished = false;
             VmanScript.vmanTimeLeft=state.VmanTime;VmanScript.vmanScore=state.VmanScore;
             RestoreStudioMovers(state.Movers);
             RestoreRechargeContacts(state.RechargeContacts);

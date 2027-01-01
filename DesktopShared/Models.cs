@@ -68,11 +68,13 @@ namespace Igtap.Tas.DesktopModel
         public bool AvoidCrossings;
         public string LayoutDirectory = "", LayoutMap = "";
         public RouteTimeline Recorded = RouteTimeline.Empty;
-        public bool GpuSupported, GameCodeAvailable;
+        public bool GpuSupported, GpuSearchSupported, GameCodeAvailable;
+        public bool Vman;
         public string GpuCompatibility = "";
         public SearchUnlocks? CurrentUnlocks, StartingUnlocks;
         public int CapturedStartFrame;
         public SearchBody[] Geometry=Array.Empty<SearchBody>();
+        public LevelPair[] Levels = Array.Empty<LevelPair>();
         public MotionVector Player;
         public int MapRevision;
         public string CapturedMapKey="";

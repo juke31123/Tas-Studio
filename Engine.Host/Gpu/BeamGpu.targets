@@ -1,0 +1,12 @@
+<Project>
+  <!-- The portable preflight, both workers and the probe must test the same shaders. -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)*Device.cs;$(MSBuildThisFileDirectory)VulkanNative.cs;$(MSBuildThisFileDirectory)GpuCheckCommand.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)BeamScreen.cl" LogicalName="TasStudio.BeamScreen.cl" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)BeamScreen.spv" LogicalName="TasStudio.BeamScreen.spv" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)BeamSearch.spv" LogicalName="TasStudio.BeamSearch.spv" />
+  </ItemGroup>
+</Project>

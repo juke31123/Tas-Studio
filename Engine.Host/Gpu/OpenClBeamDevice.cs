@@ -1,43 +1,17 @@
+#nullable enable
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
-[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-
-internal sealed unsafe class OpenClBeamDevice : IDisposable
+internal sealed unsafe class OpenClBeamDevice : BeamGpuDevice
 {
-    internal const int TrialsPerAnchor = 512;
-    internal const int MaxAnchors = 4;
     private const int PlatformNotFound = -1001;
     private const ulong GpuDevice = 1 << 2;
     private const ulong WriteOnly = 1 << 1, ReadOnly = 1 << 2;
     private const uint DeviceName = 0x102B, BuildLog = 0x1183;
 
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct Anchor
-    {
-        internal float X, Y, Vx, Vy, TargetX, TargetY, Radius, Phase, Scale;
-        internal int Frames, Flags, AirJumps, Dashes, DashTicks, Previous;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct Settings
-    {
-        internal float FrameDelta, RunSpeed, Acceleration, Jump, AirJump, Gravity, MaxFall, DashSpeed;
-        internal int DashTicks, Abilities, OmniDash;
-        internal uint Seed;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct Trial
-    {
-        internal float Score;
-        internal int First, Second, Third, FirstLength, SecondLength, ThirdLength;
-    }
-
     private IntPtr _context, _queue, _program, _kernel, _input, _output;
-    internal string Name { get; private set; } = "OpenCL GPU";
 
     internal static OpenClBeamDevice Open()
     {
@@ -48,7 +22,7 @@ internal sealed unsafe class OpenClBeamDevice : IDisposable
         var platforms = new IntPtr[count];
         fixed (IntPtr* ids = platforms)
             Check(clGetPlatformIDs(count, ids, out _), "list OpenCL platforms");
-        Exception lastError = null;
+        Exception? lastError = null;
         foreach (var platform in platforms)
         {
             if (clGetDeviceIDs(platform, GpuDevice, 0, null, out uint devices) != 0 || devices == 0) continue;
@@ -59,7 +33,7 @@ internal sealed unsafe class OpenClBeamDevice : IDisposable
             {
                 var gpu = new OpenClBeamDevice();
                 try { gpu.Initialize(id); gpu.CheckDispatch(); return gpu; }
-                catch (InvalidOperationException error) { gpu.Dispose(); lastError = error; }
+                catch (Exception error) when (DriverFailure(error)) { gpu.Dispose(); lastError = error; }
             }
         }
         throw new InvalidOperationException(lastError?.Message ?? "No OpenCL GPU is available.", lastError);
@@ -68,8 +42,8 @@ internal sealed unsafe class OpenClBeamDevice : IDisposable
     private void Initialize(IntPtr device)
     {
         byte* name = stackalloc byte[256];
-        Name = clGetDeviceInfo(device, DeviceName, 256, name, null) == 0
-            ? (Marshal.PtrToStringAnsi((IntPtr)name) ?? "OpenCL GPU") : "OpenCL GPU";
+        Name = "OpenCL | " + (clGetDeviceInfo(device, DeviceName, 256, name, null) == 0
+            ? (Marshal.PtrToStringAnsi((IntPtr)name) ?? "OpenCL GPU") : "OpenCL GPU");
         _context = clCreateContext(null, 1, &device, IntPtr.Zero, IntPtr.Zero, out int error);
         Check(error, "create the GPU context");
         _queue = clCreateCommandQueue(_context, device, 0, out error);
@@ -105,7 +79,7 @@ internal sealed unsafe class OpenClBeamDevice : IDisposable
         Check(clSetKernelArg(_kernel, 1, (UIntPtr)IntPtr.Size, &outputBuffer), "bind GPU results");
     }
 
-    internal void Screen(Anchor[] anchors, Settings settings, Trial[] results)
+    internal override void Screen(Anchor[] anchors, Settings settings, Trial[] results)
     {
         uint count = (uint)(anchors.Length * TrialsPerAnchor);
         fixed (Anchor* input = anchors)
@@ -119,28 +93,12 @@ internal sealed unsafe class OpenClBeamDevice : IDisposable
                 output, 0, IntPtr.Zero, IntPtr.Zero), "read the Beam GPU shortlist scores");
     }
 
-    private void CheckDispatch()
-    {
-        var anchors = new[] { new Anchor { TargetX = 256, Scale = 1, Frames = 4, Flags = 5, Previous = 4 } };
-        var settings = new Settings
-        {
-            FrameDelta = 1f / 60, RunSpeed = 460, Acceleration = 60, Jump = 805, AirJump = 700,
-            Gravity = 27, MaxFall = 800, DashSpeed = 1670, DashTicks = 10, Abilities = 1, Seed = 1
-        };
-        var trials = new Trial[TrialsPerAnchor];
-        Screen(anchors, settings, trials);
-        foreach (var trial in trials)
-            if (!float.IsFinite(trial.Score) || trial.Score <= 0 || trial.FirstLength <= 0 ||
-                trial.SecondLength < 0 || trial.ThirdLength < 0 || trial.FirstLength + trial.SecondLength + trial.ThirdLength > 4)
-                throw new InvalidOperationException("The OpenCL GPU returned invalid Beam test results.");
-    }
-
     private static void Check(int error, string operation)
     {
         if (error != 0) throw new InvalidOperationException("Could not " + operation + " (OpenCL " + error + ").");
     }
 
-    public void Dispose()
+    public override void Dispose()
     {
         if (_output != IntPtr.Zero) clReleaseMemObject(_output);
         if (_input != IntPtr.Zero) clReleaseMemObject(_input);

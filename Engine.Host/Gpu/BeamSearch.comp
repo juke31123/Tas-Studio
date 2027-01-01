@@ -1,0 +1,414 @@
+#version 450
+// GPU Search proposes controller inputs only. The worker replays every
+// returned plan through the owning CPU simulator before updating the archive.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Round { int generation; };
+
+struct Anchor {
+    float x,y,vx,vy,targetX,targetY,radius,phase,scale;
+    int frames,flags,airJumps,dashes,dashTicks,previous;
+};
+struct Settings {
+    float dt,runSpeed,acceleration,jump,airJump,gravity,maxFall,dashSpeed;
+    int dashTicks,abilities,omniDash;
+    uint seed;
+};
+struct Options {
+    float halfWidth,halfHeight,offsetX,offsetY,apexGravity,apexSpeed,fastFall,drag;
+    int starts,groups,goals,wallclips,maxJumps,maxDashes,wallJump,reserved;
+};
+struct Plan {
+    float score;
+    int frames, clips, progress;
+    uint rows[12];
+};
+layout(std430, set=0, binding=0) buffer Batch {
+    Settings settings;
+    Anchor anchors[4];
+    Options options;
+    vec4 goals[64];
+    Plan finalists[16];
+    Plan pool[2048];
+    int terrain[];
+};
+
+const float invalid = 1e30;
+const float epsilon = .005;
+uint roll(inout uint x) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x;
+}
+int choice(inout uint seed, int n) { return int(roll(seed) % uint(max(1,n))); }
+int code(int x, int y, int buttons) { return 4 + x + y*3 + buttons*9; }
+uint segment(int frames, int inputCode) { return uint(max(0,frames)*64 + inputCode); }
+int beforePu(Anchor a, float dt, int k) {
+    // Update reads the stick after FixedUpdate. Select the row immediately before PU k.
+    return int(ceil((float(k)*.02-a.phase)/dt - .00001))-2;
+}
+
+// Cell table, lists and plane offsets are packed by BeamTerrain.Build.
+// xy = local list, zw = global list. A PU uses the same lookup for the rays and sweep.
+ivec4 cellAt(vec2 pos) {
+    ivec4 lists = ivec4(0,0,terrain[1],terrain[2]);
+    if (terrain[3] == 0) return lists;
+    ivec2 c = ivec2(floor(pos/128.0));
+    uint mask = uint(terrain[0]);
+    uint slot = (uint(c.x)*73856093u ^ uint(c.y)*19349663u) & mask;
+    for (uint probe=0u; probe<=mask; ++probe) {
+        int i = 4+int(slot)*4;
+        if (terrain[i+3]==0) break;
+        if (terrain[i]==c.x && terrain[i+1]==c.y) {
+            lists.xy=ivec2(terrain[i+2],terrain[i+3]);
+            break;
+        }
+        slot=(slot+1u)&mask;
+    }
+    return lists;
+}
+int collider(ivec4 lists, int i) { return terrain[i<lists.y ? lists.x+i : lists.z+i-lists.y]; }
+vec4 bounds(int id) {
+    return intBitsToFloat(ivec4(terrain[id],terrain[id+1],terrain[id+2],terrain[id+3]));
+}
+vec3 plane(int i) {
+    return intBitsToFloat(ivec3(terrain[i],terrain[i+1],terrain[i+2]));
+}
+
+// The front foot casts down 22 units, 25 units from the pivot. The inner
+// blocking ray uses a separate layer. Test both against actual polygons.
+bool downRay(int id, vec4 box, vec2 origin) {
+    if (origin.x<box.x || origin.x>box.z || origin.y<box.y || origin.y-22.0>box.w) return false;
+    float low=max(box.y,origin.y-22.0), high=min(box.w,origin.y);
+    int end=id+6+terrain[id+5]*3;
+    for(int i=id+6;i<end;i+=3) {
+        vec3 p=plane(i);
+        float diff=p.z-p.x*origin.x;
+        if(abs(p.y)<.000001) { if(diff<0) return false; }
+        else if(p.y>0) high=min(high,diff/p.y);
+        else low=max(low,diff/p.y);
+    }
+    return low<=high;
+}
+bool frontContact(ivec4 lists, vec2 pos, int facing) {
+    vec2 front=pos+vec2(25.05*facing,-18), inner=pos+vec2(21*facing,-18);
+    bool found=false;
+    for(int i=0;i<lists.y+lists.w;i++) {
+        int id=collider(lists,i);
+        int kind=terrain[id+4];
+        if(kind==3 && downRay(id,bounds(id),inner)) return false;
+        if(kind!=0) continue;
+        vec4 b=bounds(id);
+        float distance=facing>0 ? b.x-pos.x : pos.x-b.z;
+        if(distance>14 && distance<=25.05 && b.w>=pos.y-18 && downRay(id,b,front)) found=true;
+    }
+    return found;
+}
+
+// Continuous separating-axis sweep for the player's AABB vs a convex piece.
+// Zero-length axes on a resting contact slide along the face.
+bool sweep(int id, vec4 b, vec2 p, vec2 delta, vec2 ext, bool danger, out float first, out vec2 normal) {
+    b.xy-=ext; b.zw+=ext;
+    if(any(lessThan(max(p,p+delta),b.xy)) || any(greaterThan(min(p,p+delta),b.zw))) return false;
+    first=-1e20; float last=1;
+    normal=vec2(0);
+    int axes=terrain[id+5]+4;
+    for(int k=0;k<axes;k++) {
+        vec3 q;
+        if(k==0) q=vec3(-1,0,-b.x);
+        else if(k==1) q=vec3(1,0,b.z);
+        else if(k==2) q=vec3(0,-1,-b.y);
+        else if(k==3) q=vec3(0,1,b.w);
+        else {
+            q=plane(id+6+(k-4)*3);
+            q.z+=dot(abs(q.xy),ext);
+        }
+        float d=dot(q.xy,p)-q.z, v=dot(q.xy,delta);
+        if(abs(v)<1e-7) {
+            if(d>(danger ? 0.0 : -epsilon)) return false;
+        } else if(v<0) {
+            float t=-d/v;
+            if(t>first) { first=t; normal=q.xy; }
+        } else last=min(last,-d/v);
+        if(first>last) return false;
+    }
+    if(last<0 || first>1) return false;
+    if(!danger && first<0 && (first*abs(dot(normal,delta)) < -epsilon || dot(normal,delta)>=0)) return false;
+    first=max(first,0.0);
+    return true;
+}
+
+bool travel(inout vec2 p, inout vec2 v, ivec4 lists, vec2 delta, vec2 offset, vec2 ext,
+            out bool floorHit, out bool wallHit) {
+    floorHit=false; wallHit=false;
+    if(any(greaterThan(abs(delta),vec2(60)))) return false;
+    for(int step=0;step<3;step++) {
+        float nearTime=2.0, dangerTime=2.0;
+        vec2 n=vec2(0);
+        for(int i=0;i<lists.y+lists.w;i++) {
+            int id=collider(lists,i), kind=terrain[id+4];
+            vec4 b=bounds(id);
+            vec2 c=kind==2 ? p : p+offset;
+            vec2 e=kind==2 ? vec2(0) : ext;
+            // A turn moves the collider before the next ground-ray test. A
+            // shallow side overlap may persist for a PU, never tunnel across.
+            bool solid=kind==0 || kind>=3;
+            if(solid && c.y>b.y-e.y+epsilon && c.y<b.w+e.y-epsilon) {
+                float depth=min(c.x-b.x+e.x,b.z+e.x-c.x);
+                if(depth>epsilon && depth<=2.0*abs(offset.x)+.05 && downRay(id,b,vec2(clamp(c.x,b.x,b.z),c.y))) {
+                    float side=c.x<(b.x+b.z)*.5 ? -1.0 : 1.0;
+                    // Six 20% position corrections leave 0.8^6 of a shallow
+                    // overlap. Preserve movement control speed on contact.
+                    if(step==0) p.x+=side*(depth+.015)*.737856;
+                    if(side*delta.x<0) delta.x=0;
+                    wallHit=true;
+                    continue;
+                }
+            }
+            float t; vec2 hit;
+            if(!sweep(id,b,c,delta,e,!solid,t,hit)) continue;
+            if(!solid) dangerTime=min(dangerTime,t);
+            else if(t<nearTime) { nearTime=t; n=hit; }
+        }
+        if(dangerTime<=1 && dangerTime<=nearTime) return false;
+        if(nearTime>1) { p+=delta; break; }
+        p+=delta*nearTime;
+        delta*=1.0-nearTime;
+        delta-=n*min(0.0,dot(n,delta));
+        v-=n*min(0.0,dot(n,v));
+        floorHit=floorHit || n.y>.5;
+        wallHit=wallHit || abs(n.x)>.5;
+        if(dot(delta,delta)<1e-10) break;
+    }
+    return true;
+}
+
+// Propose ordinary inputs to align a back, turn for one PU, then reverse on
+// the jump PU. A later turn can spend the first ascent on a second clip.
+float nearWall(vec2 p, int side) {
+    float gap=1e6;
+    for(int k=0;k<4;k++) {
+        ivec4 lists=cellAt(p+vec2((k%2)*104*side,(k/2)*126));
+        for(int i=0;i<lists.y+lists.w;i++) {
+            int id=collider(lists,i);
+            if(terrain[id+4]!=0) continue;
+            vec4 b=bounds(id);
+            float d=side>0 ? b.x-p.x : p.x-b.z;
+            if(d>=14 && d<=160 && b.y<=p.y+180 && b.w>=p.y-18 && b.w-b.y>12) gap=min(gap,d);
+        }
+    }
+    return gap;
+}
+void climb(inout Plan plan, inout uint seed, Anchor a, Settings s, int side, float gap) {
+    float dt=s.dt*a.scale;
+    bool ground=(a.flags&1)!=0, held=(a.previous/9&1)!=0;
+    bool aligned=gap<=25 && gap>14 && ((a.flags&4)!=0)!=(side>0) && !ground;
+    int start=beforePu(a,dt,1)>=0 ? 1 : 2;
+    int run=aligned ? 0 : max(0,int((gap-23.0)/max(1.0,s.runSpeed*.02))+choice(seed,5)-1);
+    float vy=ground ? s.jump : a.vy;
+    int peak=max(0,int(ceil((vy-190)/max(1.0,s.gravity))));
+    int cut=max(0,int(ceil((vy-570)/max(1.0,s.gravity))));
+    int turn=start+max(run+(aligned ? 0 : 1),choice(seed,2)==0 ? peak : cut+choice(seed,5));
+    if(aligned && vy<200 && choice(seed,2)==0) turn=start;
+    int launch=beforePu(a,dt,turn+1);
+    int enter=beforePu(a,dt,turn);
+    int away=aligned ? 0 : clamp(beforePu(a,dt,turn-1),0,enter);
+    int approach=min(away,max(0,beforePu(a,dt,start+run)));
+    int release=clamp(beforePu(a,dt,turn-1),0,enter);
+    int wait=clamp(int((s.jump-580.0)/max(1.0,s.gravity))+choice(seed,18),3,32);
+    int again=beforePu(a,dt,turn+1+wait);
+    int jump2=beforePu(a,dt,turn+2+wait);
+    int stop=beforePu(a,dt,turn+2);
+    int coast=beforePu(a,dt,turn+wait);
+    int stop2=beforePu(a,dt,turn+3+wait);
+    int initial=(held||ground) ? 1 : 0;
+    int press=min(launch,enter+1+choice(seed,max(1,launch-enter)));
+    plan.rows[0]=segment(approach,code(side,0,initial));
+    plan.rows[1]=segment(away-approach,code(0,0,initial));
+    plan.rows[2]=segment(release-away,code(-side,0,initial));
+    plan.rows[3]=segment(enter-release,code(aligned ? 0 : -side,0,0));
+    plan.rows[4]=segment(press-enter,code(side,0,0));
+    plan.rows[5]=segment(launch-press,code(side,0,1));
+    plan.rows[6]=segment(stop-launch,code(-side,0,1));
+    plan.rows[7]=segment(coast-stop,code(0,0,1));
+    plan.rows[8]=segment(again-coast,code(0,0,0));
+    plan.rows[9]=segment(jump2-again,code(side,0,0));
+    plan.rows[10]=segment(stop2-jump2,code(-side,0,1));
+    plan.rows[11]=segment(a.frames,code(choice(seed,3)-1,0,1));
+}
+int generate(inout uint seed, int mask, int dir) {
+    uint r=roll(seed);
+    int x=(r&3u)==0u ? dir : int((r>>2)%3u)-1;
+    int y=(r&64u)==0u ? 0 : int((r>>8)%3u)-1;
+    return code(x,y,int(r>>16)&mask);
+}
+void randomize(inout Plan plan, inout uint seed, int mask, Anchor a, int dir, int family) {
+    int span=max(1,a.frames/3);
+    for(int i=0;i<6;i++) {
+        int inputCode=generate(seed,mask,dir);
+        if(i==0 && family==1 && (mask&1)!=0) inputCode=code(dir,0,1);
+        plan.rows[i]=segment(1+choice(seed,span),inputCode);
+    }
+    plan.rows[6]=segment(a.frames,code(dir,0,choice(seed,4)&mask));
+}
+// Gate contact is a steering hint. The game-code worker checks course events.
+float goalDistance(vec4 goal, vec2 p, vec2 ext) {
+    if (goal.w > 0) return length(max(abs(goal.xy-p)-goal.zw-ext, vec2(0)));
+    return length(goal.xy-p)-goal.z;
+}
+void simulate(inout Plan plan, Anchor a, Settings s, Options o) {
+    vec2 p=vec2(a.x,a.y),v=vec2(a.vx,a.vy);
+    bool ground=(a.flags&1)!=0, wall=(a.flags&2)!=0, normal=(a.flags&32)!=0;
+    int facing=(a.flags&4)!=0 ? 1 : -1;
+    int air=a.airJumps, dashes=a.dashes, ticks=a.dashTicks, previous=a.previous;
+    float jumpTime=(a.flags&8)!=0 ? .12 : 0, dashTime=(a.flags&16)!=0 ? .12 : 0;
+    float cut=(a.flags&64)!=0 ? .26 : 0, recent=(a.flags&128)!=0 ? .03 : 0;
+    precise float phase=a.phase;
+    float dt=s.dt*a.scale;
+    int progress=a.flags>>8, clips=0, row=0, left=0, inputCode=previous;
+    vec2 ext=vec2(o.halfWidth,o.halfHeight);
+    vec4 goal=goals[progress];
+    plan.score=invalid; plan.frames=0; plan.clips=0; plan.progress=progress;
+    for(int frame=0;frame<a.frames;frame++) {
+        while(left==0 && row<12) {
+            uint packed=plan.rows[row++];
+            inputCode=int(packed&63u); left=int(packed>>6);
+        }
+        if(left==0) break;
+        --left;
+        phase+=dt;
+        bool stepped=false;
+        while(phase>=.02) {
+            phase-=.02;
+            stepped=true;
+            ivec4 lists=cellAt(p);
+            int x=previous%3-1, y=previous/3%3-1;
+            bool contact=o.wallclips!=0 && !ground && recent<=0 && v.y<200 && ticks<=0 && frontContact(lists,p,facing);
+            bool feet=ground||contact;
+            if(feet) { v.y=0; air=o.maxJumps; dashes=o.maxDashes; }
+            if(dashTime>0 && ticks<=0 && dashes>0 && (s.abilities&4)!=0) {
+                if(s.omniDash==2 && (y>0 || (y<0 && !feet))) return;
+                vec2 aim=vec2(x,y);
+                if(s.omniDash==0 || aim==vec2(0)) aim=vec2(facing,0);
+                v=normalize(aim)*s.dashSpeed;
+                ticks=s.dashTicks; dashes--; dashTime=0;
+            }
+            float lift=0;
+            if(ticks>0) --ticks;
+            else {
+                float down=y<0 && v.y<300 ? 1.4 : 1;
+                v.y-=s.gravity*down*(v.y < -75 && !feet ? max(o.fastFall,1) : 1);
+                if(v.y < -s.maxFall*down) v.y=mix(v.y,-s.maxFall*down,clamp(o.drag,0,1));
+                bool apex=v.y<200 && v.y > -50 && !feet;
+                if(apex) v.y+=o.apexGravity;
+                if(x!=0) {
+                    v.x+=x*s.acceleration;
+                    if((v.x>=0)!=(x>=0)) v.x+=x*s.acceleration;
+                    if(apex) v.x+=o.apexSpeed*x*10;
+                } else {
+                    v.x-=sign(v.x)*s.acceleration;
+                    if(abs(v.x)<s.acceleration) v.x=0;
+                }
+                v.x=clamp(v.x,-s.runSpeed,s.runSpeed);
+                if(normal && cut>0 && v.y<580 && v.y>150) v.y=50;
+                if(jumpTime>0 && (s.abilities&1)!=0) {
+                    if(feet) {
+                        if(contact) ++clips;
+                        v.y=s.jump; lift=5; normal=true; recent=.03; jumpTime=0;
+                    } else if(wall && o.wallJump!=0 && (s.abilities&8)!=0 && v.y<=200) {
+                        v=vec2(-facing*s.runSpeed,s.jump); jumpTime=0; recent=.03;
+                    } else if(air>0 && (s.abilities&2)!=0 && v.y<(normal?200:700)) {
+                        --air; v.y=s.airJump+max(0.0,v.y)*.5; jumpTime=0; normal=true;
+                    }
+                }
+            }
+            if(v.x!=0) facing=v.x>0 ? 1 : -1;
+            vec2 offset=vec2(o.offsetX*facing,o.offsetY);
+            if(!travel(p,v,lists,v*.02+vec2(0,lift),offset,ext,ground,wall)) return;
+        }
+        int pressed=(inputCode/9)&~(previous/9);
+        jumpTime-=dt; dashTime-=dt; recent-=dt; cut-=dt;
+        if((pressed&1)!=0) { jumpTime=.12; cut=0; }
+        if(((previous/9)&1)!=0 && ((inputCode/9)&1)==0) cut=.26;
+        if((pressed&2)!=0) dashTime=.12;
+        previous=inputCode;
+        if(!stepped && frame!=0) continue;
+        float d=goalDistance(goal,p,ext);
+        while(d<=0 && progress<o.goals) {
+            progress++;
+            if(progress==o.goals) break;
+            goal=goals[progress]; d=goalDistance(goal,p,ext);
+        }
+        // Checkpoint count wins first. Finished plans compete on arrival
+        // frame only. Partial plans retain useful speed and vertical setups.
+        float speed=dot(v,goal.xy-p)/max(1.0,length(goal.xy-p));
+        float score=progress==o.goals ? float(frame+1) : max(0.0,d)-speed*.018+float(frame)*.035;
+        if(progress>plan.progress || (progress==plan.progress && score<plan.score)) {
+            plan.frames=frame+1; plan.score=score; plan.progress=progress; plan.clips=clips;
+        }
+        if(progress==o.goals) break;
+    }
+}
+
+shared float costs[64];
+shared int reached[64];
+shared uint winners[64];
+shared float gap;
+void main() {
+    int group=int(gl_WorkGroupID.x), lane=int(gl_LocalInvocationID.x);
+    Options o=options;
+    bool finalPass=generation==3;
+    int bucket=group%16, anchorID=bucket%o.starts, family=(bucket/o.starts)%4;
+    int prior=1024*((generation+1)%2);
+    Plan plan;
+    plan.score=invalid; plan.progress=-1; plan.frames=0; plan.clips=0;
+    for(int j=0;j<12;j++) plan.rows[j]=0u;
+    if(finalPass) {
+        int index=bucket+16*lane;
+        if(index<o.groups) plan=pool[prior+index];
+    } else {
+        Settings s=settings;
+        Anchor a=anchors[anchorID];
+        int side=family==2 ? -1 : 1;
+        bool tryClimb=family>=2 && o.wallclips!=0 && a.frames>=3 && s.dt*a.scale<=.020001;
+        if(lane==0) gap=tryClimb ? nearWall(vec2(a.x,a.y),side) : 1e6;
+        barrier();
+        uint seed=s.seed ^ ((gl_GlobalInvocationID.x+1u)*747796405u) ^ (uint(generation)*2891336453u);
+        if(seed==0u) seed=1u;
+        int dir=goals[a.flags>>8].x>=a.x ? 1 : -1;
+        int mask=(s.abilities&1) | ((s.abilities&4)>>1);
+        if(generation==0 || lane>=52) {
+            if(tryClimb && gap<=160 && lane<60) climb(plan,seed,a,s,side,gap);
+            else randomize(plan,seed,mask,a,dir,family);
+        } else {
+            // Elitism, mutation and migration within a single start/family.
+            // Ping-pong storage never reads a generation still being written.
+            int parent=lane<40 ? group : bucket+16*choice(seed,o.groups/16);
+            plan=pool[prior+parent];
+            if(lane!=0) {
+                int k=choice(seed,12);
+                uint r=plan.rows[k];
+                if((lane&1)==0) plan.rows[k]=segment(max(1,int(r>>6)+choice(seed,7)-3),int(r&63u));
+                else plan.rows[k]=segment(max(1,int(r>>6)),generate(seed,mask,dir));
+            }
+        }
+        simulate(plan,a,s,o);
+    }
+    bool valid=plan.frames>0 && plan.score<invalid;
+    float bonus=family>=2 && plan.progress<o.goals ? 12.0*min(2,plan.clips) : 0;
+    costs[lane]=valid ? plan.score-bonus : invalid;
+    reached[lane]=valid ? plan.progress : -1;
+    winners[lane]=uint(lane);
+    barrier();
+    for(int halfSize=32;halfSize>0;halfSize>>=1) {
+        if(lane<halfSize) {
+            int other=lane+halfSize;
+            if(reached[other]>reached[lane] || (reached[other]==reached[lane] && costs[other]<costs[lane])) {
+                winners[lane]=winners[other]; costs[lane]=costs[other]; reached[lane]=reached[other];
+            }
+        }
+        barrier();
+    }
+    if(uint(lane)==winners[0]) {
+        if(finalPass) finalists[bucket]=plan;
+        else pool[(generation%2)*1024+group]=plan;
+    }
+}
